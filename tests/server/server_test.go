@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -228,4 +230,63 @@ func TestMKSites(t *testing.T) {
 	assert.Contains(t, body, `profile_id="10000"`)
 	_, body = get(off, "/mkarmps2/GetPlayerStats.asp?profile_id=77")
 	assert.Contains(t, body, `<PLAYER profile_id="77"`)
+}
+
+// The admin API (docs/admin-api.md) is on the health listener only, off
+// without a token, and lists only games whose news the server serves.
+func TestAdminAPI(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "admin_token")
+	tok := strings.Repeat("0123456789abcdef", 4)
+	require.NoError(t, os.WriteFile(path, []byte(tok+"\n"), 0o400))
+	capabilities := func(r running, port string) (int, map[string]any) {
+		req, _ := http.NewRequest("GET", "http://"+r.addr(port)+"/api/admin/v1/capabilities", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		var doc map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&doc) // the web listener's answer is not JSON
+		return resp.StatusCode, doc
+	}
+	slugs := func(doc map[string]any) []string {
+		var out []string
+		for _, g := range doc["games"].([]any) {
+			out = append(out, g.(map[string]any)["slug"].(string))
+		}
+		return out
+	}
+
+	r := start(t, "REOPENEDSPY_ADMIN_TOKEN_FILE", path)
+	code, doc := capabilities(r, "REOPENEDSPY_HTTP_PORT")
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, []string{"blkhwkdnps2", "blkhwkdntsps2", "mkarmpalps2", "mkarmps2", "mkdeceppalps2", "mkdeceptionps2"}, slugs(doc))
+	if os.Getenv("REOPENEDSPY_TEST_LOG") != "" {
+		b, _ := json.MarshalIndent(doc, "", "  ")
+		t.Log(string(b))
+	}
+	code, _ = capabilities(r, "REOPENEDSPY_WEB_PORT")
+	require.NotEqual(t, http.StatusOK, code, "never on the web services listener")
+
+	off := start(t, "REOPENEDSPY_ADMIN_TOKEN_FILE", path, "REOPENEDSPY_MKA_STATS", "false", "REOPENEDSPY_BHD_NEWS", "false")
+	_, doc = capabilities(off, "REOPENEDSPY_HTTP_PORT")
+	require.Equal(t, []string{"mkdeceppalps2", "mkdeceptionps2"}, slugs(doc), "switched-off games are not listed")
+	off = start(t, "REOPENEDSPY_ADMIN_TOKEN_FILE", path, "REOPENEDSPY_SERVICES", "qr,sb")
+	_, doc = capabilities(off, "REOPENEDSPY_HTTP_PORT")
+	require.Empty(t, doc["games"], "no web services, no news")
+
+	code, doc = capabilities(start(t), "REOPENEDSPY_HTTP_PORT")
+	require.Equal(t, http.StatusNotFound, code, "off without REOPENEDSPY_ADMIN_TOKEN_FILE")
+	require.Equal(t, "not_found", doc["error"].(map[string]any)["code"])
+
+	short := filepath.Join(t.TempDir(), "short")
+	require.NoError(t, os.WriteFile(short, []byte("too-short"), 0o400))
+	env := map[string]string{"REOPENEDSPY_ADVERTISE_IP": "127.0.0.1", "REOPENEDSPY_DATABASE_URL": "memory",
+		"REOPENEDSPY_SERVICES": "qr", "REOPENEDSPY_HTTP_PORT": strconv.Itoa(freePorts(t, 1)),
+		"REOPENEDSPY_QR_PORT": strconv.Itoa(freePorts(t, 1)), "REOPENEDSPY_QR_PROBER_PORT": "0",
+		"REOPENEDSPY_ADMIN_TOKEN_FILE": short}
+	cfg, err := app.LoadConfig(func(k string) (string, bool) { v, ok := env[k]; return v, ok })
+	require.NoError(t, err)
+	err = server.Run(context.Background(), server.Options{Config: cfg, Catalog: servicetest.Catalog(), Store: storage.NewMemory(),
+		Log: servicetest.Logger()})
+	require.ErrorContains(t, err, "REOPENEDSPY_ADMIN_TOKEN_FILE")
 }

@@ -15,9 +15,19 @@ default.
 | `REOPENEDSPY_MAX_CONNECTIONS`, `REOPENEDSPY_CONNECTIONS_PER_IP` | 8192, 64 | TCP connection limits |
 | `REOPENEDSPY_SERVICES` | all (FESL only with a certificate) | Comma-separated: `qr`, `sb`, `natneg`, `gp`, `search`, `gstats`, `cdkey`, `peerchat`, `fesl`, `utmaster`, `web` |
 | `REOPENEDSPY_DATABASE_URL` | required (Compose sets the bundled one) | PostgreSQL URL; password in `PGPASSWORD` |
-| `REOPENEDSPY_HTTP_BIND`, `REOPENEDSPY_HTTP_PORT` | `127.0.0.1`, 18120 | Health and stats listener |
+| `REOPENEDSPY_HTTP_BIND`, `REOPENEDSPY_HTTP_PORT` | `127.0.0.1`, 18120 | Health, stats and admin API listener |
 | `REOPENEDSPY_WEB_BIND`, `REOPENEDSPY_WEB_PORT` | `127.0.0.1`, 18121 | Web services listener |
 | `REOPENEDSPY_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` ([logging](logging.md)) |
+
+## Admin API
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `REOPENEDSPY_ADMIN_TOKEN_FILE` | unset (API off: every `/api/admin/v1` path answers 404) | File holding the bearer token for the [admin API](admin-api.md) on the health listener: at least 32 characters, surrounding whitespace trimmed. A shorter or unreadable file stops the server at start ([deployment](deployment.md#admin-api)) |
+
+The API lists a game only while its news is served: Black Hawk Down's with
+`REOPENEDSPY_BHD_NEWS`, each Mortal Kombat game's with its `_STATS` switch,
+and none without the `web` service.
 
 ## Accounts
 
@@ -75,9 +85,9 @@ default.
 | `REOPENEDSPY_WEB_SAKE_MAX_FILE` | 16 MiB | SAKE upload limit |
 | `REOPENEDSPY_WEB_GSA_PRODUCT_ID`, `REOPENEDSPY_WEB_GSA_STATIC_DIR` | 60, unset | GameSpy Arcade product and download files |
 | `REOPENEDSPY_BF2142_STATS`, `REOPENEDSPY_BF2142_STATS_POLL` | `true`, `30s` | BF2142 stats site and snapshot processing |
-| `REOPENEDSPY_BHD_NEWS` | `true` | Black Hawk Down ANNOUNCEMENTS, from messages stored with `reopenedspy-news` (a built-in welcome when a game has none; [announcements.md](games/blkhwkdnps2/announcements.md)) |
+| `REOPENEDSPY_BHD_NEWS` | `true` | Black Hawk Down ANNOUNCEMENTS, from messages stored with `reopenedspy-news` or the [admin API](admin-api.md) (a built-in welcome when a game has none; [announcements.md](games/blkhwkdnps2/announcements.md)) |
 | `REOPENEDSPY_BHD_STATS` | `true` | Black Hawk Down leaderboards, rank slots and snapshot processing ([leaderboards.md](games/blkhwkdnps2/leaderboards.md)) |
-| `REOPENEDSPY_MKA_STATS` | `true` | Mortal Kombat: Armageddon match stats and its stats site (rankings, player stats, news from `reopenedspy-news`); `false` serves OpenSpy's stub pages ([mkarmps2](games/mkarmps2/README.md)) |
+| `REOPENEDSPY_MKA_STATS` | `true` | Mortal Kombat: Armageddon match stats and its stats site (rankings, player stats, news from `reopenedspy-news` or the admin API); `false` serves OpenSpy's stub pages ([mkarmps2](games/mkarmps2/README.md)) |
 | `REOPENEDSPY_MKA_PROOFS` | `true` | Count a Mortal Kombat: Armageddon report only when its `aut_0` proves its sender (needs `REOPENEDSPY_PASSWORD_KEY_FILE`; [proofs](games/mkarmps2/README.md#proofs)) |
 | `REOPENEDSPY_MKD_STATS` | `true` | Mortal Kombat: Deception match stats and its stats site; `false` serves OpenSpy's stub pages ([mkdeceptionps2](games/mkdeceptionps2/README.md)) |
 | `REOPENEDSPY_MKD_PROOFS` | `true` | Count a Mortal Kombat: Deception report only when its `auth_0` proves its sender (needs `REOPENEDSPY_PASSWORD_KEY_FILE`) |

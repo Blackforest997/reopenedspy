@@ -291,7 +291,8 @@ Pages are in English whatever `lang` asks for.
 
 ReOpenedSpy serves the game's messages from the `news` table, the same one
 as [Black Hawk Down's announcements](../blkhwkdnps2/announcements.md#managing-messages),
-managed with `reopenedspy-news -game mkarmps2` (or `mkarmpalps2`):
+managed with the [admin API](#admin-api) or `reopenedspy-news -game mkarmps2`
+(or `mkarmpalps2`):
 - No `content_directory` is sent, so the index is requested as
   `/mkarmps2//news/news.html`. That and `/mkarmps2/news/news.html` both
   answer.
@@ -300,6 +301,30 @@ managed with `reopenedspy-news -game mkarmps2` (or `mkarmpalps2`):
   as upstream. `file` is `msg<id>.txt`, served at `/mkarmps2/news/msg<id>.txt`
   in Latin-1, with other characters as `?`.
 - With no stored messages the game gets the built-in welcome (`msg0.txt`).
+
+#### Admin API
+
+The engine offers `news` on the [admin API](../../admin-api.md) for all four
+of its games (`mkarmps2`, `mkarmpalps2`, `mkdeceptionps2`,
+`mkdeceppalps2`), each with its own items, while the game's `_STATS` switch
+is on (`kombat.NewsModule`):
+
+| Descriptor | Value | From |
+| --- | --- | --- |
+| `kind`, `max_items` | `posts`, 0 | the server keeps every message |
+| `dated` | `true` | the index's `date` |
+| `headline` | first line, 19 | `subject` is copied into a 20-byte field: 19 characters and the terminator (client), the cut the site already makes |
+| `body.charset` | `latin1` | bodies are read as 8-bit text (client) |
+| `body.max` | 4096 | a server limit; the client's own was not read (**candidate**) |
+| `body.multiline` | `true` | LF line breaks (**candidate**, as above) |
+| `shown` | 10 | `<NEWS articles="10">` |
+| `locales` | `[]` | the index URL carries no language, so every language reads the same news |
+
+The API refuses what the site would otherwise change silently: a first line
+longer than 19 characters (`422`, "The headline is 23 characters; this game
+shows 19.") and characters outside Latin-1 (`422`, naming the character),
+where the site would cut the headline and print `?`. Messages added with
+`reopenedspy-news` are not checked and are still cut and converted as above.
 
 ## Lobby keys
 

@@ -53,3 +53,50 @@ func TestNews(t *testing.T) {
 		})
 	}
 }
+
+// Admin API edits (migration 0010): a locale, and who changed an item when.
+func TestNewsUpdate(t *testing.T) {
+	for name, s := range feslStores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			day := func(d int) time.Time { return time.Date(2026, 12, d, 0, 0, 0, 0, time.UTC) }
+			cli, err := s.AddNews(ctx, storage.NewsMessage{GameID: 1135, Published: day(1), Body: "FROM THE CLI"})
+			require.NoError(t, err)
+			require.Empty(t, cli.Locale, "every language")
+			require.Empty(t, cli.UpdatedBy, "NULL for the CLI")
+			require.WithinDuration(t, time.Now(), cli.UpdatedAt, time.Minute)
+
+			fr, err := s.AddNews(ctx, storage.NewsMessage{GameID: 1135, Published: day(2), Locale: "french",
+				Body: "BONJOUR", UpdatedBy: "editor-one"})
+			require.NoError(t, err)
+			require.Equal(t, "french", fr.Locale)
+			require.Equal(t, "editor-one", fr.UpdatedBy)
+
+			cli.Published, cli.Locale, cli.Body, cli.UpdatedBy = day(3), "german", " HALLO\r\nWelt ", "editor-two"
+			got, err := s.UpdateNews(ctx, cli)
+			require.NoError(t, err)
+			require.Equal(t, day(3), got.Published)
+			require.Equal(t, "german", got.Locale)
+			require.Equal(t, "HALLO\nWelt", got.Body)
+			require.Equal(t, "editor-two", got.UpdatedBy)
+			require.Equal(t, cli.ID, got.ID)
+			require.False(t, got.UpdatedAt.Before(cli.UpdatedAt))
+			read, err := s.NewsMessage(ctx, 1135, cli.ID)
+			require.NoError(t, err)
+			require.Equal(t, got.Body, read.Body)
+			require.Equal(t, "editor-two", read.UpdatedBy)
+
+			got.UpdatedBy = ""
+			got, err = s.UpdateNews(ctx, got)
+			require.NoError(t, err)
+			require.Empty(t, got.UpdatedBy, "a CLI edit clears the admin")
+
+			_, err = s.UpdateNews(ctx, storage.NewsMessage{ID: cli.ID, GameID: 1401, Published: day(3), Body: "x"})
+			require.ErrorIs(t, err, storage.ErrNotFound, "another game's ID")
+			_, err = s.UpdateNews(ctx, storage.NewsMessage{ID: 9999, GameID: 1135, Published: day(3), Body: "x"})
+			require.ErrorIs(t, err, storage.ErrNotFound)
+			_, err = s.UpdateNews(ctx, storage.NewsMessage{ID: cli.ID, GameID: 1135, Published: day(3), Body: " "})
+			require.ErrorIs(t, err, storage.ErrInvalid)
+		})
+	}
+}

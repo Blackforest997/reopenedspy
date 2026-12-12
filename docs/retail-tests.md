@@ -21,13 +21,15 @@ candidate). Record results there, with the game, disc or build, and date.
 - [UT master](services/utmaster.md#retail-tests)
 - [Web services](services/web.md#retail-tests)
 - [Black Hawk Down announcements](games/blkhwkdnps2/announcements.md#retail-tests):
-  the list and message formats on both games.
+  the list and message formats on both games; which `<lang>` each disc
+  requests, and per-language lists.
 - [Black Hawk Down leaderboards](games/blkhwkdnps2/leaderboards.md#retail-tests):
   the reply format and the server's merit and rank; whether its `auth_<n>` keys are the same
   password-and-challenge proof as Mortal Kombat: Armageddon's `aut_0`
   ([snapstats](services/snapstats.md#proofs))
 - [Mortal Kombat: Armageddon](games/mkarmps2/README.md#retail-tests): the
-  stats screens and news with the served XML, and what `ft`, `dto` and Motor
+  stats screens and news with the served XML (and a news body's longest
+  length, set to 4096 characters by the server), and what `ft`, `dto` and Motor
   Kombat places mean; that a console's `aut_0` verifies (password plus session
   challenge, read from client code); that the PAL disc (`mkarmpalps2`) matches the US one; what
   the six-field `page_type` 2 record is for; and that `pro` names the player

@@ -57,8 +57,28 @@ func (m *memNews) AddNews(_ context.Context, n NewsMessage) (NewsMessage, error)
 	defer m.mu.Unlock()
 	m.nextID++
 	n.ID, n.Created = m.nextID, time.Now().UTC()
+	n.UpdatedAt = n.Created
 	m.msgs = append(m.msgs, n)
 	return n, nil
+}
+
+// UpdateNews replaces a message's content.
+func (m *memNews) UpdateNews(_ context.Context, n NewsMessage) (NewsMessage, error) {
+	n, err := newsValidate(n)
+	if err != nil {
+		return NewsMessage{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, old := range m.msgs {
+		if old.GameID == n.GameID && old.ID == n.ID {
+			old.Published, old.Locale, old.Body, old.UpdatedBy = n.Published, n.Locale, n.Body, n.UpdatedBy
+			old.UpdatedAt = time.Now().UTC()
+			m.msgs[i] = old
+			return old, nil
+		}
+	}
+	return NewsMessage{}, ErrNotFound
 }
 
 // DeleteNews removes one of a game's messages.

@@ -21,12 +21,18 @@ class PublicationTests(unittest.TestCase):
                 fixture.write_text(content)
                 self.assertIn((1, label), inspect(fixture))
                 self.assertNotIn(content, str(inspect(fixture)))
+            contract = root / "docs" / "admin-api.md"
+            contract.parent.mkdir()
+            contract.write_text('"updated_by": "admin' + '@' + 'example.org"')
+            self.assertEqual(inspect(contract), [], "a verbatim contract's example address")
+            contract.write_text("admin" + "@" + "operator.dev")
+            self.assertEqual(inspect(contract), [(1, "email address")], "only reserved example domains")
             for filename in ("accounts.sqlite3", "COMMON.LIN", "asset-cache.data"):
                 artifact = root / filename
                 artifact.write_bytes(b"fixture")
                 self.assertEqual(inspect(artifact), [(0, "private/runtime artifact filename")])
             images = root / "docs" / "images"
-            images.mkdir(parents=True)
+            images.mkdir(parents=True, exist_ok=True)
             (images / "header.jpg").write_bytes(b"\xff\xd8\xff\xe0" + bytes(range(256)))
             self.assertEqual(inspect(images / "header.jpg"), [])
             (images / "header.png").write_bytes(b"\xff\xd8\xff\xe0" + bytes(range(256)))

@@ -152,7 +152,9 @@ Served pages:
 - **Hall of fame** (`GetHOFStats.asp`): MOST WINS, BEST STREAK and MOST
   FATALITIES (Versus); MOST PUZZLE WINS and BEST PUZZLE STREAK; MOST CHESS
   WINS and BEST CHESS STREAK.
-- **News:** from the `news` table, managed with
+- **News:** from the `news` table, managed with the
+  [admin API](../mkarmps2/README.md#admin-api) (the engine's module, with the
+  same limits: 19-character headlines, Latin-1, 10 shown) or
   `reopenedspy-news -game mkdeceptionps2` (or `mkdeceppalps2`), or a
   built-in welcome.
 

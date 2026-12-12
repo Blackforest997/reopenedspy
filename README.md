@@ -25,6 +25,7 @@ only games with their own listeners or quirks have a package.
 - [Service reference](docs/services/README.md): what each service does and which messages it owns
 - [Ports and packet identification](docs/ports.md), [DNS](docs/dns.md), [configuration](docs/configuration.md)
 - [Logging](docs/logging.md)
+- [Stats API](docs/stats-api.md) and [admin API](docs/admin-api.md) (news editing for Revival Hub) on the loopback health listener
 - [What was ported from OpenSpy](docs/upstream.md), and what [still needs a retail test](docs/retail-tests.md)
 
 ## Supported games

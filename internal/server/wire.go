@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/dead-game-entrepreneurs/reopenedspy/internal/admin"
+	"github.com/dead-game-entrepreneurs/reopenedspy/internal/admin/news"
 	"github.com/dead-game-entrepreneurs/reopenedspy/internal/app"
 	"github.com/dead-game-entrepreneurs/reopenedspy/internal/games/bf2142"
 	bfstats "github.com/dead-game-entrepreneurs/reopenedspy/internal/games/bf2142/stats"
@@ -68,6 +70,9 @@ type wiring struct {
 func (p *process) wire(ctx context.Context) error {
 	cfg := p.o.Config
 	w := &wiring{set: &settings{getenv: cfg.Getenv}}
+	if err := p.wireAdmin(w); err != nil {
+		return err
+	}
 	if err := p.wireAccounts(w); err != nil {
 		return err
 	}
@@ -113,6 +118,32 @@ func (p *process) serveUDP(rt *service.Runtime, name string, addr netip.Addr, po
 	}
 	p.task(name, func(ctx context.Context) error { return rt.ServeUDP(ctx, conn, name, p.policy.Allowed, h) })
 	return conn, nil
+}
+
+// wireAdmin reads the admin API's token; without one the API is off
+// (docs/admin-api.md#transport).
+func (p *process) wireAdmin(w *wiring) error {
+	path, ok := w.set.raw("REOPENEDSPY_ADMIN_TOKEN_FILE")
+	if !ok {
+		p.o.Log.Info("admin api off", "setting", "REOPENEDSPY_ADMIN_TOKEN_FILE")
+		return nil
+	}
+	token, err := admin.LoadToken(path)
+	if err != nil {
+		return fmt.Errorf("REOPENEDSPY_ADMIN_TOKEN_FILE: %w", err)
+	}
+	p.adminToken = token
+	return nil
+}
+
+// adminNews registers games' news features for the admin API.
+func (p *process) adminNews(features map[int]*news.Posts) error {
+	for _, id := range slices.Sorted(maps.Keys(features)) {
+		if err := p.admin.Add(id, news.Feature, features[id]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // wireAccounts creates the process's one accounts service, shared by every
@@ -511,6 +542,9 @@ func (p *process) wireWeb(w *wiring) error {
 	if w.set.boolean("REOPENEDSPY_BHD_NEWS", true) {
 		extra = append(extra, web.Route{Name: "blkhwkdnps2-news", Hosts: blkhwkdnps2.NewsHosts,
 			Handler: blkhwkdnps2.NewNews(rt.Log, p.o.Store)})
+		if err := p.adminNews(blkhwkdnps2.NewsFeatures(p.o.Store)); err != nil {
+			return err
+		}
 	}
 	if w.set.boolean("REOPENEDSPY_BHD_STATS", true) {
 		for _, site := range blkhwkdnps2.Sites {
@@ -530,6 +564,9 @@ func (p *process) wireWeb(w *wiring) error {
 		for _, g := range games {
 			extra = append(extra, web.Route{Name: g.Name, Hosts: web.GameStatsHosts, Prefixes: g.PrefixList(),
 				Handler: kombat.NewSite(g, rt.Log, p.o.Store, nil)})
+			if err := p.adminNews(g.NewsFeatures(p.o.Store)); err != nil {
+				return err
+			}
 		}
 	}
 	authSvc := auth.New(rt, auth.Deps{Accounts: acct}, auth.Options{

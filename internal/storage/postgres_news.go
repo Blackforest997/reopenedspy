@@ -7,15 +7,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const newsColumns = `id, gameid, published, body, created`
+const newsColumns = `id, gameid, published, locale, body, created, updated_at, COALESCE(updated_by, '')`
 
 func newsScan(row pgx.Row) (NewsMessage, error) {
 	var m NewsMessage
-	err := row.Scan(&m.ID, &m.GameID, &m.Published, &m.Body, &m.Created)
+	err := row.Scan(&m.ID, &m.GameID, &m.Published, &m.Locale, &m.Body, &m.Created, &m.UpdatedAt, &m.UpdatedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return NewsMessage{}, ErrNotFound
 	}
-	m.Published = m.Published.UTC()
+	m.Published, m.Created, m.UpdatedAt = m.Published.UTC(), m.Created.UTC(), m.UpdatedAt.UTC()
 	return m, err
 }
 
@@ -49,8 +49,19 @@ func (p *Postgres) AddNews(ctx context.Context, m NewsMessage) (NewsMessage, err
 	if err != nil {
 		return NewsMessage{}, err
 	}
-	return newsScan(p.pool.QueryRow(ctx, `INSERT INTO news (gameid, published, body) VALUES ($1, $2, $3)
-		RETURNING `+newsColumns, m.GameID, m.Published, m.Body))
+	return newsScan(p.pool.QueryRow(ctx, `INSERT INTO news (gameid, published, locale, body, updated_by)
+		VALUES ($1, $2, $3, $4, NULLIF($5, '')) RETURNING `+newsColumns, m.GameID, m.Published, m.Locale, m.Body, m.UpdatedBy))
+}
+
+// UpdateNews replaces a message's content.
+func (p *Postgres) UpdateNews(ctx context.Context, m NewsMessage) (NewsMessage, error) {
+	m, err := newsValidate(m)
+	if err != nil {
+		return NewsMessage{}, err
+	}
+	return newsScan(p.pool.QueryRow(ctx, `UPDATE news SET published = $3, locale = $4, body = $5,
+		updated_by = NULLIF($6, ''), updated_at = now() WHERE gameid = $1 AND id = $2
+		RETURNING `+newsColumns, m.GameID, m.ID, m.Published, m.Locale, m.Body, m.UpdatedBy))
 }
 
 // DeleteNews removes one of a game's messages.

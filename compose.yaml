@@ -58,7 +58,7 @@ services:
     pids_limit: 512
     mem_limit: 1g
     volumes:
-      # Private keys and certificates (FESL, pre-auth, web services); see .env.example.
+      # Private keys, certificates and the admin token; see .env.example.
       - ${REOPENEDSPY_SECRETS_DIR:-./secrets}:/secrets:ro
     environment:
       # The password travels separately so URL syntax characters in it work.
@@ -77,6 +77,8 @@ services:
       REOPENEDSPY_LOG_LEVEL: ${REOPENEDSPY_LOG_LEVEL:-info}
       REOPENEDSPY_PREAUTH_KEY_FILE: ${REOPENEDSPY_PREAUTH_KEY_FILE:-}
       REOPENEDSPY_PASSWORD_KEY_FILE: ${REOPENEDSPY_PASSWORD_KEY_FILE:-}
+      # The admin API's token, a file under /secrets (docs/admin-api.md).
+      REOPENEDSPY_ADMIN_TOKEN_FILE: ${REOPENEDSPY_ADMIN_TOKEN_FILE:-}
       REOPENEDSPY_SESSION_TTL: ${REOPENEDSPY_SESSION_TTL:-}
       REOPENEDSPY_QR_PORT: ${REOPENEDSPY_QR_PORT:-27900}
       REOPENEDSPY_QR_PROBER_PORT: ${REOPENEDSPY_QR_PROBER_PORT:-16500}
