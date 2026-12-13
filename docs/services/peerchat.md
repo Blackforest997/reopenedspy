@@ -87,7 +87,9 @@ Timeout" after 60 s against ReOpenedSpy, 2026-12-12). A successful
 `REGISTERNICK` on a connection without a nick therefore takes
 `<uniquenick>-gs` as `NICK *` does, and registration completes once `USER`
 has arrived. A nick sent before `USER` is kept, and a registered user only
-gains the uniquenick.
+gains the uniquenick. With this, Arcade's first chat login completes: `001`
+follows the `REGISTERNICK` and Arcade joins its channels about 30 ms later
+(**observed**: GameSpy Arcade 2.0.5, build 5228, 2026-12-13).
 
 Commands marked "registered" below answer `421 <CMD> :Unknown Command`
 before that, as do operator commands for users without the privilege.
@@ -322,8 +324,3 @@ Candidates read from upstream code, not yet confirmed with a retail game:
 - The standard `401 <me> <target>` form for unknown users.
 - `USRIP` before `NICK` answering `:s 302  :=+@<ip>`.
 - Group room `groupname` from the catalog matches what clients expect.
-
-Read from client code, not yet confirmed with a retail game:
-
-- GameSpy Arcade's first chat login with a profile that has no uniquenick
-  completes after `REGISTERNICK` ([Registration](#registration)).
