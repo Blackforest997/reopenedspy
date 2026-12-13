@@ -2,6 +2,7 @@ package natneg
 
 import (
 	"net/netip"
+	"slices"
 	"time"
 
 	nn "github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/natneg"
@@ -18,6 +19,12 @@ type addrInfo struct {
 	drv  *driver
 }
 
+// ertProof is a probe that got through to target, the endpoint that answered it.
+type ertProof struct {
+	typ    serverType
+	target netip.AddrPort
+}
+
 // client is one side of a session (NatNegSessionClient).
 type client struct {
 	version     uint8
@@ -30,6 +37,8 @@ type client struct {
 	inits       []addrInfo
 
 	erts       []addrInfo
+	proofs     []ertProof // erts with the endpoint probed, for filtering
+	probedAt   netip.AddrPort
 	lastERT    time.Time
 	ertResends int
 	ertDone    bool
@@ -51,6 +60,20 @@ func (c *client) find(typ serverType) *addrInfo {
 		}
 	}
 	return nil
+}
+
+// ertTarget is the INIT that ERT probes go to: the game socket's, else NN1's.
+func (c *client) ertTarget() *addrInfo {
+	if t := c.find(serverGP); t != nil {
+		return t
+	}
+	return c.find(serverNN1)
+}
+
+// proved reports that probe typ got through to the current ERT target.
+func (c *client) proved(typ serverType) bool {
+	t := c.ertTarget()
+	return t != nil && slices.Contains(c.proofs, ertProof{typ, t.addr})
 }
 
 func (c *client) gotRemoteData() uint8 {
@@ -175,6 +198,10 @@ func (s *Service) handleERTAck(drv *driver, from netip.AddrPort, p nn.Packet) {
 			if c.find(typ) == nil {
 				c.erts = append(c.erts, rec)
 			}
+			// The ack's source is the endpoint the probe reached, even when it arrives late.
+			if proof := (ertProof{typ, from}); !slices.Contains(c.proofs, proof) {
+				c.proofs = append(c.proofs, proof)
+			}
 			return
 		}
 	}
@@ -222,20 +249,18 @@ func (s *Service) sendERTRequests(c *client) {
 		typ serverType
 		r   role
 	}{{serverPortProbe, rolePortProbe}, {serverIPProbe, roleIPProbe}, {serverIPPortProbe, roleIPPortProbe}} {
-		if c.find(p.typ) == nil {
+		if !c.proved(p.typ) {
 			s.sendERT(c, p.r)
 		}
 	}
 }
 
 func (s *Service) sendERT(c *client, r role) {
-	target := c.find(serverGP)
-	if target == nil {
-		target = c.find(serverNN1)
-	}
+	target := c.ertTarget()
 	if target == nil {
 		return
 	}
+	c.probedAt = target.addr
 	if s.probes[r] == nil {
 		s.log.Debug("natneg ert skipped", "probe", r.String(), "reason", "unset", "cookie", c.cookie)
 		return

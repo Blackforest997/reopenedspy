@@ -285,3 +285,49 @@ func TestInitClientIndexOutOfRange(t *testing.T) {
 	assert.Equal(t, 1, h.initAcks, "acknowledged like upstream")
 	assert.Empty(t, h.s.sessions, "but not paired")
 }
+
+// An ERT ack delayed from the NN1 port after the game-socket INIT moved the
+// probe target: it proves nothing about the game socket.
+func TestDelayedERTAckKeepsItsEndpoint(t *testing.T) {
+	h := newHarness(t, 10*time.Second, false)
+	h.init(7, 3, 0, nn.PortNN1, 1, "198.51.100.1:5000", 0, "192.0.2.20:0")
+	h.init(7, 3, 0, nn.PortGame, 1, "198.51.100.1:6000", 0, "192.0.2.20:0")
+	c := &h.s.sessions[7].clients[0]
+	h.s.handle(h.s.probes[roleIPPortProbe], netip.MustParseAddrPort("198.51.100.1:5000"),
+		nn.Packet{Version: 3, Type: nn.ERTAck, Cookie: 7})
+	assert.NotEqual(t, filterOpen, h.s.filtering(c), "a late answer from the NN1 port")
+
+	h.s.handle(h.s.probes[roleIPPortProbe], netip.MustParseAddrPort("198.51.100.1:6000"),
+		nn.Packet{Version: 3, Type: nn.ERTAck, Cookie: 7})
+	assert.Equal(t, filterOpen, h.s.filtering(c), "the game socket answered")
+}
+
+// A client without NAT whose NN1 port answered every probe: its game socket,
+// INIT later, is probed again and counts only once it answers.
+func TestGameSocketReprobedAfterLateInit(t *testing.T) {
+	h := newHarness(t, 10*time.Second, false)
+	h.answerERTs = true
+	h.init(8, 3, 0, nn.PortNN1, 1, "198.51.100.1:5000", 0, "198.51.100.1:5000")
+	c := &h.s.sessions[8].clients[0]
+	assert.Equal(t, filterOpen, h.s.filtering(c))
+
+	h.answerERTs = false // a firewall that drops strangers at the game socket
+	h.init(8, 3, 0, nn.PortGame, 1, "198.51.100.1:6000", 0, "198.51.100.1:6000")
+	h.tick()
+	h.tick()
+	h.tick()
+	assert.Equal(t, nn.NoNAT, func() nn.NATType { n, _, _ := detectNAT(c); return n }(), "upstream's verdict, from the NN1 port")
+	assert.NotEqual(t, filterOpen, h.s.filtering(c), "the game socket never answered")
+
+	h2 := newHarness(t, 10*time.Second, false)
+	h2.answerERTs = true
+	h2.init(9, 3, 0, nn.PortNN1, 1, "198.51.100.1:5000", 0, "198.51.100.1:5000")
+	before := h2.erts[roleIPPortProbe]
+	h2.init(9, 3, 0, nn.PortGame, 1, "198.51.100.1:6000", 0, "198.51.100.1:6000")
+	h2.tick()
+	h2.tick()
+	h2.tick()
+	c2 := &h2.s.sessions[9].clients[0]
+	assert.Greater(t, h2.erts[roleIPPortProbe], before, "the new target is probed")
+	assert.Equal(t, filterOpen, h2.s.filtering(c2), "and its answer counts")
+}

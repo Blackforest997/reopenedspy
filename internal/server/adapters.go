@@ -6,8 +6,10 @@ import (
 	"maps"
 	"net/netip"
 	"strings"
+	"time"
 
 	"github.com/dead-game-entrepreneurs/reopenedspy/internal/catalog"
+	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/kvreader"
 	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service"
 	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/accounts"
 	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/fesl"
@@ -339,6 +341,49 @@ type snapshotProcessors []gstats.SnapshotProcessor
 func (ps snapshotProcessors) SnapshotCompleted(ctx context.Context, s storage.GameSnapshot) {
 	for _, p := range ps {
 		p.SnapshotCompleted(ctx, s)
+	}
+}
+
+// playerJoins reports a listed server gaining a player to natneg (registry
+// listener; lock order master, then natneg). docs/services/natneg.md#adaptive-signals
+type playerJoins struct {
+	nn interface {
+		PlayerJoined(ip netip.Addr, game string)
+	}
+	now     func() time.Time
+	players map[string]playerCount
+	swept   time.Time
+}
+
+type playerCount struct {
+	n  int
+	at time.Time
+}
+
+// playerJoinsTTL drops a server's count once it stops sending heartbeats
+// (QR forgets it after 600 s, at times without an event).
+const playerJoinsTTL = 10 * time.Minute
+
+func (p *playerJoins) event(ev registry.Event) {
+	now := p.now()
+	if now.Sub(p.swept) >= time.Minute {
+		p.swept = now
+		maps.DeleteFunc(p.players, func(_ string, c playerCount) bool { return now.Sub(c.at) >= playerJoinsTTL })
+	}
+	s := ev.Server
+	if ev.Kind == registry.DeleteServer || s.Deleted || s.Game == nil {
+		delete(p.players, s.Key)
+		return
+	}
+	n := len(s.Players)
+	// QR v1 merges player rows and never drops one, so its numplayers is current.
+	if v, ok := s.Keys["numplayers"]; ok && (s.Version == 1 || n == 0) {
+		n = kvreader.Atoi(v)
+	}
+	prev, seen := p.players[s.Key]
+	p.players[s.Key] = playerCount{n, now}
+	if seen && n > prev.n {
+		p.nn.PlayerJoined(s.Addr.Addr(), s.Game.Name)
 	}
 }
 
