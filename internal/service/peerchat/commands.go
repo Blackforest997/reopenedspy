@@ -329,7 +329,7 @@ func handleRegisterNick(ctx context.Context, so *Service, u *user, f []string) {
 	}
 	u.uniquenick = uniquenick
 	u.s.Log.Info("peerchat uniquenick registered", "uniquenick", uniquenick)
-	// A client whose NICK * got 709 waits here for 001 (docs/services/peerchat.md).
+	// A client whose NICK * got 709 waits here for 001 (docs/services/peerchat.md#registration).
 	if u.nick == "" {
 		so.takeNick(u, uniquenick+"-gs")
 	}
