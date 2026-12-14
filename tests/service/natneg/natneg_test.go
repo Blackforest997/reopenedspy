@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"strconv"
 	"testing"
 	"time"
 
@@ -124,10 +125,11 @@ type client struct {
 	c      *nattest.Console
 	index  uint8
 	cookie uint32
+	local  netip.AddrPort // the private address INIT reports
 }
 
 func newClient(t *testing.T, nat *nattest.NAT, index uint8, cookie uint32) *client {
-	return &client{t: t, c: nat.Console(), index: index, cookie: cookie}
+	return &client{t: t, c: nat.Console(), index: index, cookie: cookie, local: netip.MustParseAddrPort("192.0.2.10:6500")}
 }
 
 func (c *client) send(to netip.AddrPort, p nn.Packet) {
@@ -137,7 +139,7 @@ func (c *client) send(to netip.AddrPort, p nn.Packet) {
 
 func (c *client) init(to netip.AddrPort, version, portType uint8) {
 	c.send(to, nn.Packet{Version: version, Type: nn.Init, Init: nn.InitBody{PortType: portType,
-		ClientIndex: c.index, Local: netip.MustParseAddrPort("192.0.2.10:6500"), Gamename: "gmtest"}})
+		ClientIndex: c.index, Local: c.local, Gamename: "gmtest"}})
 }
 
 // await returns the next natneg packet of type typ, acknowledging ERT tests
@@ -551,6 +553,30 @@ func TestAdaptivePredictsFromFiltering(t *testing.T) {
 // TestAdaptiveSharedIPProbe: with natneg2 on the IP probe socket (production),
 // a port-restricted client answers that probe from a contacted endpoint, which
 // must not read as open filtering.
+// TestAdaptiveRelaysUnusablePrivates: a shared public IP with unusable private
+// addresses is relayed; distinct LAN ones go direct (docs/services/natneg.md#one-public-address).
+func TestAdaptiveRelaysUnusablePrivates(t *testing.T) {
+	s := start(t, config{mode: relay.ModeAdaptive, skipERT: true})
+	nat := nattest.New(t, "127.0.0.7", nattest.EndpointIndependent, nattest.Open)
+	a, b := newClient(t, nat, 0, 63), newClient(t, nat, 1, 63)
+	ca, cb := negotiate(t, s, a, b)
+	require.True(t, s.isRelay(ca.Connect.Remote), ca.Connect.Remote.String())
+	require.True(t, s.isRelay(cb.Connect.Remote), cb.Connect.Remote.String())
+	require.True(t, pings(a, b, ca, cb))
+
+	lan := nattest.New(t, "127.0.0.8", nattest.EndpointIndependent, nattest.Open) // not a retry of a, b
+	c, d := newClient(t, lan, 0, 64), newClient(t, lan, 1, 64)
+	c.local, d.local = lanAddr(1), lanAddr(2)
+	cc, cd := negotiate(t, s, c, d)
+	assert.Equal(t, lanAddr(2), cc.Connect.Remote, "the peer's LAN address")
+	assert.Equal(t, lanAddr(1), cd.Connect.Remote)
+}
+
+// lanAddr is a synthetic LAN address (10.0.0.0/24, AGENTS.md).
+func lanAddr(host byte) netip.AddrPort {
+	return netip.MustParseAddrPort("10.0.0." + strconv.Itoa(int(host)) + ":6500")
+}
+
 func TestAdaptiveSharedIPProbe(t *testing.T) {
 	s := start(t, config{mode: relay.ModeAdaptive, probes: true, sharedIPProbe: true})
 	c := newClient(t, nattest.New(t, "127.0.0.5", nattest.Symmetric, nattest.PortDependent), 0, 62)
