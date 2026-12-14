@@ -52,8 +52,11 @@ func (f *fakeAccounts) LoginPreAuth(_ context.Context, token, challenge string) 
 	return pc.Profile{}, errors.New("bad token")
 }
 
-func (f *fakeAccounts) RegisterUniquenick(context.Context, int, int, string) error {
-	return errors.New("not supported")
+func (f *fakeAccounts) RegisterUniquenick(_ context.Context, _, _ int, uniquenick string) error {
+	if uniquenick == "Taken" {
+		return errors.New("uniquenick taken")
+	}
+	return nil
 }
 
 type server struct {
@@ -74,8 +77,9 @@ func startWith(t *testing.T, opts pc.Options, edit func(*pc.Deps)) *server {
 	store := storage.NewMemory()
 	rt := servicetest.Runtime(t, "chat", store)
 	accounts := &fakeAccounts{profiles: map[string]pc.Profile{
-		"admin":  {UserID: 1, ProfileID: 100, Uniquenick: "Admin"},
-		"tester": {UserID: 2, ProfileID: 200, Uniquenick: "Tester"},
+		"admin":    {UserID: 1, ProfileID: 100, Uniquenick: "Admin"},
+		"tester":   {UserID: 2, ProfileID: 200, Uniquenick: "Tester"},
+		"wrestler": {UserID: 3, ProfileID: 300, Uniquenick: "Wrestler", NamespaceID: 7},
 	}}
 	require.NoError(t, store.SetPeerchatOper(context.Background(), 100, (1<<3)|(1<<7)|(1<<9)))
 	deps := pc.Deps{Accounts: accounts}

@@ -119,20 +119,21 @@ func handleCrypt(_ context.Context, so *Service, u *user, f []string) {
 
 func handleNick(_ context.Context, so *Service, u *user, f []string) {
 	nick := strings.TrimPrefix(f[1], ":")
-	switch {
-	case nick == "*" && u.uniquenick != "":
-		nick = u.uniquenick + "-gs"
-	case nick == "*":
-		so.numeric(u, 709, "", "No uniquenick registered", true)
-		return
-	case !peerchat.ValidNick(nick):
+	if nick == "*" {
+		if u.uniquenick == "" {
+			so.numeric(u, 709, "", "No uniquenick registered", true)
+			return
+		}
+		nick = u.loginNick()
+	}
+	if !peerchat.ValidNick(nick) {
 		so.numeric(u, 432, nick, "Erroneous nickname", true)
 		return
 	}
 	key := peerchat.ToLower(nick)
 	if holder := so.nicks[key]; holder != nil && holder != u {
 		own := u.profileID != 0 && u.uniquenick != "" &&
-			(strings.EqualFold(nick, u.uniquenick) || strings.EqualFold(nick, u.uniquenick+"-gs"))
+			(strings.EqualFold(nick, u.uniquenick) || strings.EqualFold(nick, u.uniquenick+gsSuffix))
 		if !own {
 			so.numeric(u, 433, nick, "Nickname is already in use", true)
 			return
@@ -152,6 +153,17 @@ func handleNick(_ context.Context, so *Service, u *user, f []string) {
 	}
 	u.nick = nick
 	so.maybeRegistered(u)
+}
+
+const gsSuffix = "-gs"
+
+// loginNick is the nick NICK * takes: GameSpy's namespaces get "-gs", partner
+// namespaces the bare uniquenick (docs/services/peerchat.md#login-nicks).
+func (u *user) loginNick() string {
+	if u.namespaceID > 1 {
+		return u.uniquenick
+	}
+	return u.uniquenick + gsSuffix
 }
 
 // handleUser also accepts the empty username and realname of a plain
@@ -339,8 +351,8 @@ func handleRegisterNick(ctx context.Context, so *Service, u *user, f []string) {
 		so.numeric(u, 711, "", `0 \`, true)
 		return
 	}
-	u.uniquenick = uniquenick
-	u.s.Log.Info("peerchat uniquenick registered", "uniquenick", uniquenick)
+	u.uniquenick, u.namespaceID = uniquenick, namespace
+	u.s.Log.Info("peerchat uniquenick registered", "uniquenick", uniquenick, "namespaceid", namespace)
 }
 
 type staticError string

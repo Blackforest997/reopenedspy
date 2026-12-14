@@ -129,7 +129,7 @@ Client to server unless noted; "min" is the minimum argument count.
 | Command | Min | Behavior and replies |
 | --- | --- | --- |
 | `CRYPT des 1 <game>` | 3 | See above |
-| `NICK <nick>` | 1 | `432 <nick> :Erroneous nickname`; `433 <nick> :Nickname is already in use`. `NICK *` takes `<uniquenick>-gs` after a login, else `709 :No uniquenick registered`. A logged-in user taking its own uniquenick (or `-gs`) from someone else disconnects that user (`Duplicate Login`). After registration a change is announced as `:old!user@* NICK :new` to the user and everyone sharing a channel |
+| `NICK <nick>` | 1 | `432 <nick> :Erroneous nickname`; `433 <nick> :Nickname is already in use`. `NICK *` takes the login's nick ([login nicks](#login-nicks)), else `709 :No uniquenick registered`. A logged-in user taking its own uniquenick (or `-gs`) from someone else disconnects that user (`Duplicate Login`). After registration a change is announced as `:old!user@* NICK :new` to the user and everyone sharing a channel |
 | `USER <user> <host> <server> :<realname>` | 3 | Only the first word of the realname is kept; either failing the nick rule answers `468 <value> :Erroneous User` / `:Erroneous Realname`. An empty realname is accepted; a missing username is generated ([above](#registration)) |
 | `PING [:x]` | 0 | `:s PONG s :x` |
 | `PONG` | 0 | Nothing |
@@ -242,6 +242,28 @@ match, while joiners stayed in the room and went back to the room list. The
 hosts gave up after 25 to 85 s and signed in again. **Upstream:** a channel
 starts with no modes (`tasks/Channel.cpp`, `CreateChannel`) and only a
 chanprops record makes it `+r` (`tasks/Perform_UserJoinChannel.cpp`).
+
+### Login nicks
+
+After `LOGIN`, `NICK *` takes `<uniquenick>-gs` for a profile in namespace
+0 or 1 (GameSpy's own) and the bare `<uniquenick>` for a partner namespace
+(above 1). **Upstream:** always `-gs` (`server/commands/handle_nick.cpp`).
+**Observed** on 2026-12-14: with `-gs`, WWE SmackDown! vs. Raw 2006
+(`smackdn2ps2`, namespace 7) joiners left every staging room about a second
+after joining, with "Join Failed : game room no longer available."
+**Observed** in production logs on 2026-12-14: Black Hawk Down
+(`blkhwkdnps2`) and Team Sabre (`blkhwkdntsps2`) sign in with namespace 1
+and play with `-gs` nicks. `REGISTERNICK` moves the session to its new
+namespace, and a resolved nick that fails the nick rules gets `432`.
+
+**Client** (SvR 2006 `OnlineMenu.bin`, decompressed from `BIN/BIN.PAC`,
+loaded at `0x5a3a80`): the game knows only its own nick suffix, `-thq`
+(`0x5bbb40` appends it, `0x5bbc30` strips it before comparing names), and
+its staging room screen (`0x5cbb70`) gives up with that message (text
+`0x1333`) when it finds no player in the room's list. That the list stays
+empty because `-gs` names match no profile is a **candidate**: a working
+community server is reported to drop the suffix; the comparison itself was
+not traced.
 
 ## Collaborators
 
@@ -358,6 +380,8 @@ Redis/AMQP plumbing; wire formats are otherwise kept):
   (`server/commands/handle_user.cpp`).
 - Staging rooms are `+r` by default, so their creator is op
   ([staging rooms](#staging-rooms)). Upstream needed a chanprops record.
+- `NICK *` keeps `-gs` only for GameSpy's namespaces
+  ([login nicks](#login-nicks)); upstream added it for every namespace.
 
 ## Retail tests
 
@@ -379,7 +403,17 @@ Candidates read from client code (WWE SmackDown! vs. Raw, `SLUS_210.60`):
   continues. A host opens it right after launching a match, sends nothing
   on it, and quits it when the match ends. Matches with an op host are not
   yet observed.
-- **Candidate:** once the host is op, the joiner follows the launch into the
-  match ([staging rooms](#staging-rooms)).
+- **Observed** on 2026-12-14: once the host is op, the joiner follows the
+  launch into the match ([staging rooms](#staging-rooms)).
 - **Candidate:** consoles accept the generated `X<ip>X|0` username of such a
   user, for example when it hosts a staging room.
+
+Candidates from retail runs and reports:
+
+- SvR 2006 (`smackdn2ps2`, namespace 7) joiners stay in a staging room once
+  nicks have no `-gs` ([login nicks](#login-nicks)); the evidence is a
+  report that a working server drops the suffix, not traced in client code.
+- Other partner-namespace games accept the bare uniquenick from `NICK *`.
+  Production profiles on 2026-12-14 also use namespaces 13, 17, 19 and 34;
+  19 is AND1: Streetball Online (`and1sballps2`, by its saved data), and the
+  games behind 13, 17 and 34 are not yet known (a sign-in logs its game).
