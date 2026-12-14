@@ -22,6 +22,10 @@ PATTERNS = {
     "personal home path": re.compile(r"/(?:home|Users)/[A-Za-z0-9_.-]+/"),
     "email address": re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
 }
+# Shared contracts copied verbatim from the operator's infrastructure repo may
+# show addresses at reserved example domains (RFC 2606) in their examples.
+VERBATIM_CONTRACTS = (("docs", "admin-api.md"),)
+EXAMPLE_DOMAINS = {"example.org", "example.com", "example.net"}
 DOCUMENTATION_NETWORKS = tuple(ipaddress.IPv4Network(value) for value in
                              ("0.0.0.0/32", "127.0.0.0/8", "192.0.2.0/24", "198.51.100.0/24",
                               "203.0.113.0/24", "255.255.255.255/32",
@@ -61,8 +65,14 @@ def inspect(path: Path) -> list[tuple[int, str]]:
         content = path.read_text(encoding="utf-8")
     except (UnicodeDecodeError, OSError):
         return [(0, "unreadable or non-text artifact")]
+    contract = tuple(path.parts[-2:]) in VERBATIM_CONTRACTS
     for number, line in enumerate(content.splitlines(), 1):
         for label, pattern in PATTERNS.items():
+            if contract and label == "email address":
+                if any(match.group().rsplit("@", 1)[1].lower() not in EXAMPLE_DOMAINS
+                       for match in pattern.finditer(line)):
+                    findings.append((number, label))
+                continue
             if pattern.search(line):
                 findings.append((number, label))
         for match in re.finditer(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", line):

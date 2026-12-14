@@ -9,8 +9,10 @@ why it ended. Packet-level detail is one setting away.
 
 Logs contain client IP addresses and account names (nicks, unique nicks,
 profile IDs). Treat them like the database: keep them private. Passwords,
-password hashes, encrypted passwords and login proofs, e-mail addresses, message text, CD keys,
-keys, auth tokens and tickets are never logged at any level.
+password hashes, encrypted passwords and login proofs, players' e-mail addresses, message text, CD keys,
+keys, auth tokens (the admin token included) and tickets are never logged at any level. The one
+e-mail address logged is an admin's: the admin API's `actor`, which the
+[contract](admin-api.md#transport) requires on every change.
 
 ## Levels
 
@@ -34,6 +36,7 @@ Events logged at `info`:
 - Peerchat: registrations, nick changes, joins, parts, kicks, kills, modes, bans, usermodes and chanprops set or deleted, operator actions.
 - UT master: clients identified, servers registered and removed, stats updates (by size).
 - Web services: SAKE records created, updated, rated and deleted; files uploaded; ATLAS reports; GameSpy Arcade chat clubs.
+- Admin API: `admin change` for every write that succeeded, with `actor` (the hub account, as `X-Revival-Actor` names it), `game` (slug), `feature`, `action` (`create`, `update`, `delete`) and `id`. Never the message text. Refused calls and reads log nothing; a storage failure is `admin call failed` at `error`. At start, `admin api off` when no token is set.
 
 The public stats document (`/api/v1/stats`) logs nothing above `debug`: each
 request is a `stats served` line at `debug`.
@@ -44,7 +47,7 @@ Use these keys consistently, so one player's session can be filtered end to end.
 
 | Key | Meaning |
 | --- | --- |
-| `runtime` | service group (`master`, `natneg`, `presence`, `gstats`, `cdkey`, `chat`, `fesl-bf2142`, `utmaster`, `web`), on every runtime line |
+| `runtime` | service group (`master`, `natneg`, `presence`, `gstats`, `cdkey`, `chat`, `fesl-bf2142`, `utmaster`, `web`, `admin`), on every runtime line |
 | `game`, `game_id` | the catalog gamename and ID a message concerns |
 | `conn` | short ID of a TCP connection; every line from that session carries it |
 | `ip`, `port` | client address (other ports get their own keys: `local_port`, `query_port`, `relay_port`) |

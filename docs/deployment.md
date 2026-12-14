@@ -21,13 +21,52 @@ Keys and certificates go in `REOPENEDSPY_SECRETS_DIR` (default `./secrets`,
 mounted read-only at `/secrets`), readable by the container's user (UID
 10001): the pre-auth signing key (`REOPENEDSPY_PREAUTH_KEY_FILE`; without it,
 tickets are signed with a key generated at each start), the FESL certificate
-and key, and the web services' signing key. Generate the pre-auth key with
+and key, the web services' signing key and the [admin API](#admin-api) token. Generate the pre-auth key with
 `openssl genrsa -traditional -out secrets/preauth_key.pem 512` (512 bits:
 Battlefield 2142 cannot carry longer tickets), and the password key
 (`REOPENEDSPY_PASSWORD_KEY_FILE`, needed by games such as Black Hawk Down:
 Team Sabre to save stats) with `openssl rand -hex 32 > secrets/password_key`.
 Keep the password key out of database backups: together they reveal every
 password.
+
+## Admin API
+
+The [admin API](admin-api.md) lets Revival Hub edit news. It is served on
+the health listener (`127.0.0.1:18120` by default) under `/api/admin/v1`,
+only to loopback clients, and never on the web services listener the
+reverse proxy forwards; do not proxy it. It is off until
+`REOPENEDSPY_ADMIN_TOKEN_FILE` names a token file, which goes with the other
+secrets. On the host, generate the token there and never print it:
+
+```sh
+cd ~/reopenedspy-service
+openssl rand -hex 32 | sudo install -o 10001 -g 10001 -m 0400 /dev/stdin shared/secrets/admin_token
+echo 'REOPENEDSPY_ADMIN_TOKEN_FILE=/secrets/admin_token' >> shared/.env
+bin/reopenedspy up -d --no-build --wait game-service
+```
+
+In a checkout started as in [First start](#first-start), the token goes in
+`secrets/admin_token`, the setting in `.env`, and the restart is
+`docker compose up -d --no-build --wait game-service`.
+
+`shared/secrets` is the directory `REOPENEDSPY_SECRETS_DIR` names in
+`shared/.env`, mounted at `/secrets`. Give the hub its own copy of the token
+the same way (readable only by the hub's user, never through chat, logs or
+the repository), and check it without echoing it:
+
+```sh
+sudo sh -c 'printf "Authorization: Bearer %s\n" "$(cat shared/secrets/admin_token)" |
+  curl -s --noproxy "*" -o /dev/null -w "%{http_code}\n" -H @- \
+  http://127.0.0.1:18120/api/admin/v1/capabilities'    # 200
+```
+
+(`printf` is a shell builtin and `-H @-` reads the header from standard input,
+so the token never appears in a process list.)
+
+A token shorter than 32 characters, or an unreadable file, stops the game
+service at start. To rotate it, run the `install` line again (it replaces
+the file as root, keeping the owner and mode), restart the game service and
+update the hub's copy.
 
 ## Configuration
 

@@ -50,6 +50,31 @@ func TestNewsCommands(t *testing.T) {
 	require.ErrorIs(t, f.run("remove", "-game", "blkhwkdnps2", "-id", "2"), storage.ErrNotFound, "message 2 is Team Sabre's")
 }
 
+func TestNewsEdit(t *testing.T) {
+	f := &fixture{store: storage.NewMemory()}
+	ctx := context.Background()
+	m, err := f.store.AddNews(ctx, storage.NewsMessage{GameID: 1135, Published: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+		Locale: "french", Body: "OLD", UpdatedBy: "editor-one"})
+	require.NoError(t, err)
+
+	require.NoError(t, f.run("edit", "-game", "blkhwkdnps2", "-id", "1", "-text", "NEW TEXT\nDetails."))
+	require.Equal(t, "edited blkhwkdnps2 message 1 (2026-12-01)\n", f.out.String(), "the date is kept")
+	got, err := f.store.NewsMessage(ctx, 1135, m.ID)
+	require.NoError(t, err)
+	require.Equal(t, "NEW TEXT\nDetails.", got.Body)
+	require.Equal(t, "french", got.Locale, "the language is kept")
+	require.Empty(t, got.UpdatedBy, "a CLI change has no admin")
+
+	require.NoError(t, f.run("edit", "-game", "blkhwkdnps2", "-id", "1", "-date", "2026-12-24"))
+	got, _ = f.store.NewsMessage(ctx, 1135, m.ID)
+	require.Equal(t, "NEW TEXT\nDetails.", got.Body, "the text is kept")
+	require.Equal(t, time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC), got.Published)
+
+	require.ErrorIs(t, f.run("edit", "-game", "blkhwkdntsps2", "-id", "1", "-text", "X"), storage.ErrNotFound)
+	var usage newscli.UsageError
+	require.ErrorAs(t, f.run("edit", "-game", "blkhwkdnps2", "-id", "1", "-text", "   "), &usage)
+}
+
 func TestNewsUsage(t *testing.T) {
 	f := &fixture{store: storage.NewMemory()}
 	var usage newscli.UsageError
@@ -62,6 +87,9 @@ func TestNewsUsage(t *testing.T) {
 		{"add", "-game", "blkhwkdnps2", "-text", "   "},
 		{"add", "-game", "blkhwkdnps2", "-text", "x", "-date", "20/12/2026"},
 		{"remove", "-game", "blkhwkdnps2"},
+		{"edit", "-game", "blkhwkdnps2"},
+		{"edit", "-game", "blkhwkdnps2", "-id", "1"},
+		{"edit", "-game", "blkhwkdnps2", "-id", "1", "-text", "x", "-file", "y"},
 		{"rename", "-game", "blkhwkdnps2"},
 	} {
 		require.ErrorAs(t, f.run(args...), &usage, "%q", args)
