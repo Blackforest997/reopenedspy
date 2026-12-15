@@ -44,7 +44,7 @@ C: client. "Login" marks commands ignored before a login.
 | S | `\ka\` | every 60 s |
 | C | `\ka\`, `\statusinfo\...`, `\inviteto\...` | ignored |
 | C | `\logout\` | ends the session and the connection |
-| C | `\newuser\\email\E\nick\N\(passenc\|passwordenc\|password\|pass)\..\[uniquenick\U\namespaceid\N\partnerid\P\gamename\G\cdkey\K\|cdkeyenc\K]\id\I` | registers, does not log in. `\nur\\userid\U\profileid\P\id\I`. Errors with `[\pid\P]\id\I`: 516 uniquenick taken (with the holder when the password matched), 514 email in use with another password, 513 bad nick, 515 bad uniquenick, 512 bad email (fatal), 4 otherwise (fatal); no email or password: 1. With a CD key and a known gamename the key is registered (errors ignored); with an unknown gamename the reply is followed by fatal error 0 with `Cannot register CD Key - Invalid game supplied` appended |
+| C | `\newuser\\email\E\nick\N\(passenc\|passwordenc\|password\|pass)\..\[uniquenick\U\namespaceid\N\partnerid\P\gamename\G\cdkey\K\|cdkeyenc\K]\id\I` | registers, does not log in. `\nur\\userid\U\profileid\P\id\I`. Errors with `[\pid\P]\id\I`, all fatal (the connection closes): 516 uniquenick taken (with the holder when the password matched), 514 email in use with another password, 513 bad nick, 515 bad uniquenick, 512 bad email, 4 otherwise; no email or password: 1. With a CD key and a known gamename the key is registered (errors ignored); with an unknown gamename the reply is followed by fatal error 0 with `Cannot register CD Key - Invalid game supplied` appended |
 | C | `\status\N\sesskey\..\statstring\S\locstring\L` (login) | sets status; buddies are told |
 | C | `\addbuddy\\newprofileid\P\reason\R` (login) | 1539 already a buddy, 1540 on the block list, 1538 no such profile or self. Stores the request; P's connections get `\bm\2`. Silently dropped when P blocks the sender |
 | C | `\authadd\\fromprofileid\P` (login) | with P's pending request: P's list gets the sender; P gets `\bm\4\f\ME\msg\I have authorized your request to add me to your list\|signed\|d41d8...` then a `\bm\100` |
@@ -142,6 +142,26 @@ Differences on purpose:
   second `\pic\`).
 - **newuser** maps "email in use with another password" to 514 like
   search (upstream sent fatal 4).
+- **newuser errors are fatal**: 513 to 516 carry `\fatal\` and close the
+  connection. Upstream marks them non-fatal and keeps the connection
+  (read from upstream code: `code/SharedTasks/src/OS/GPShared.cpp`,
+  `gp_error_data`). Why, read from client code (TOCA Race Driver 3, PS2,
+  SLUS-21182, its GP SDK):
+  - The game registers with `gpConnectNewUser` (call at 0x004241b8), which
+    sends `\newuser\` during the connect handshake.
+  - On a non-fatal error the connect reply handler (0x0042b0c8) drops the
+    operation; only `\fatal\` sets the fatal flag that makes `gpiProcess`
+    (0x004287e8) disconnect. The connection stays negotiating (state 2).
+  - `gpiConnect` (0x0042a920) starts only from state 0 or 4 (4 resets
+    first). Otherwise it fails with `Invalid connection.` and sets the error
+    string, not the error code.
+  - On that failure the game reads `gpGetErrorCode` and reports it. Its
+    connect callback (0x00424bf0) also reads only the code, not the fatal
+    flag, so a fatal 516 shows the same message.
+
+  Observed under PCSX2 with SLUS-21182 on 2026-12-15, before this change:
+  after a 516, the game showed "in use" for two other names, and the server
+  received no traffic for them. Its GP connection stayed open.
 - **newprofile** creates the profile in the login's namespace (upstream:
   namespace 0); `replace` renames `oldnick` to `nick` (upstream deleted
   `oldnick` and renamed the current profile), creating when absent.
@@ -154,6 +174,9 @@ Differences on purpose:
 
 ## Retail tests
 
+- Candidate: whether TOCA Race Driver 3 (PS2) registers a second name
+  after a refused one, now that `newuser` errors are fatal, and whether
+  any game shows a different message for a fatal `newuser` error.
 - Whether clients use `|ip|`/`|p|` (here the GP TCP source address, as
   upstream) for direct buddy connections, or need the login's `\port\`.
 - GP SDK reaction to pending requests re-sent at every login.
