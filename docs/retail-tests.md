@@ -52,6 +52,11 @@ candidate). Record results there, with the game, disc or build, and date.
   and the lobby shows the overlay's current stats; that every sign-in sends
   a profile snapshot; the stats screens and news; and the PAL disc
   (`mkdeceppalps2`)
+- [WWE SmackDown! vs. RAW 2006](games/smackdn2ps2/README.md#retail-tests):
+  the rankings boards and My Record with served values; what `RES` 3 means
+  and how the two title-defense boards differ; that only the host reports a
+  1v1 (the two-minute duplicate skip relies on it); that a disconnect counts
+  as a played match and ends the streak; the ranking order and tie-break
 - [Server stats](services/registry.md#stats): the names behind games' numbered
   settings, such as Midnight Club 3's `city` and `type` (observed in a retail
   heartbeat on 2026-12-11: `gamemode` `openstaging`, `city` 3, `type` 4)
