@@ -7,6 +7,7 @@ Package `internal/games/bf2142`. Service: [FESL](../../services/fesl.md).
 | Setting | Value | Source |
 | --- | --- | --- |
 | Port | TCP 18300, SSL 3.0 | upstream compose `FESL-bf2142` (`18300:30837`) |
+| Port, patched client | TCP 18301, TLS | observed ([FESL](../../services/fesl.md#retail-tests)) |
 | Game ID | 1324, catalog gamename `stella` | the ID upstream's `GameFeatureRepository` and `ObjectInventoryRepository` matched ("stella/bf2142"); `OPENSPY_FESL_GAMEID` had to be 1324 for BF2142's entitlements |
 | Domain partition | `eagames` | the `domainId` BF2142 sends in GetObjectInventory, as matched by upstream's backend |
 | Subdomain | `bf2142` | same, `subdomainId` |
@@ -37,4 +38,10 @@ As read from upstream's handlers (BF2142 uses the "basic" commands): Hello;
 GetTos or Login (`name`, `password`, or a saved `encryptedInfo`);
 GetSubAccounts; LoginSubAccount or AddSubAccount/DisableSubAccount;
 GameSpyPreAuth (the ticket goes to GP); GetObjectInventory and
-GetEntitlementByBundle. Retail captures have not been checked here.
+GetEntitlementByBundle.
+
+**Observed** on 2026-12-23 in the server's log, with the patched 1.51 client
+([setup](../../services/fesl.md#retail-tests)): Hello, MemCheck, Login,
+GetEntitlementByBundle (three times), GetObjectInventory (three times),
+GetSubAccounts; then, once the player selects a soldier, LoginSubAccount,
+GetAccount and GameSpyPreAuth, followed by the GP login.

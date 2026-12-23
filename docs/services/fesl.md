@@ -91,6 +91,17 @@ signature (nor the validity dates), so a certificate whose issuer names
 EA's CA is accepted whatever its signature. This is a candidate, not read
 from client code here (see Retail tests).
 
+The community-patched BF2142 is different: it offers TLS and verifies the
+certificate (**observed**, see Retail tests). Serve it with
+`RENWSPY_FESL_TLS=true` and a certificate from a CA the player's system
+trusts:
+
+- the certificate names the FESL host, for example `fesl.renwspy.com`;
+- the key is RSA (`LoadConfig` takes no other kind; certbot needs
+  `--key-type rsa`);
+- `RENWSPY_FESL_SSL_CERT` is the full chain, leaf first;
+- both files are read at start, so restart the service after a renewal.
+
 ## Wire format
 
 Every packet (upstream `FESLPeer.h`, `FESLPeer.cpp`):
@@ -311,16 +322,32 @@ Intentional differences:
 
 ## Retail tests
 
+**Observed** on 2026-12-23 with the retail game, version 1.51 with the
+community OpenSpy patch (`RendDX9.dll`, its `openspy.net` host names changed
+to `renwspy.com`), under Wine against a local server at `a662df9`:
+
+- The patched client connects to TCP 18301, not 18300
+  (`RENWSPY_FESL_BF2142_PORT=18301`).
+- It offers TLS and works through `Config.TLS` with a 2048-bit RSA
+  certificate. With the issuing test CA removed from the system's trusted
+  certificates the handshake fails (`tls: bad record MAC` in the log) and no
+  login follows.
+- Login, persona selection, `GameSpyPreAuth` and the GP login with its ticket
+  succeed, with no messaging or theater values in Hello. The ticket was
+  signed with a 1024-bit key; the usual 512-bit key was not tried.
+- The signed-in player joined two live community servers by address.
+
 Not yet verified against a real game:
 
+- Whether the patched client accepts a public CA's chain, and whether it
+  checks the certificate's host name (the test certificate matched).
 - BF2142's ProtoSSL negotiates SSL 3.0 with RC4 (which suite it prefers) and
   sends an SSL 3.0 (not SSL 2.0-compatible) ClientHello.
 - Which certificates BF2142 accepts (the issuer-name weakness described
   above; whether upstream's empty-name certificate works with the unpatched
   client; RSA key sizes above 1024 bits).
-- Whether patched clients offering TLS work through `Config.TLS`.
-- The Hello values BF2142 needs for messaging and theater (upstream's compose
-  file set none).
+- Whether messaging or theater values in Hello enable anything in BF2142
+  (upstream's compose file set none).
 - That BF2142 accepts the inventory keys without the dot
   (`entitlements.0editionNo`) and the GetTos reply as an `fsys` packet.
 - Whether BF2142 limits personas to four (error 163 in upstream's list is
