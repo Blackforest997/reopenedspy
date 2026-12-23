@@ -13,7 +13,8 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/storage"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/admin/news"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/storage"
 )
 
 // NewsHosts are the names both games fetch ANNOUNCEMENTS from
@@ -29,8 +30,58 @@ var Welcome = storage.NewsMessage{
 		"See you in Mogadishu.",
 }
 
-// MaxMessages is how many entries the game keeps (32 slots, 0x492c78).
-const MaxMessages = 32
+// MaxMessages is how many entries the game keeps (32 slots, 0x492c78);
+// MaxBody how many characters of a body it keeps (0x5000).
+const (
+	MaxMessages = 32
+	MaxBody     = 0x5000
+)
+
+// Languages maps the game's <lang> codes (table 0x3f9ec0) to admin API
+// locales; "am" is read as American English (docs/games/blkhwkdnps2/announcements.md#languages).
+var Languages = map[string]string{
+	"en": "english", "am": "english", "fr": "french", "ge": "german", "it": "italian",
+	"sp": "spanish", "ru": "russian", "jp": "japanese",
+}
+
+// NewsModule is both games' announcements for the admin API.
+var NewsModule = news.Module{Descriptor: news.Descriptor{
+	Kind:    news.KindPosts,
+	Locales: []string{"english", "french", "german", "italian", "spanish", "russian", "japanese"},
+	Dated:   true,
+	Body:    news.Body{Max: MaxBody, Charset: news.CharsetLatin1, Multiline: true},
+	Shown:   MaxMessages,
+	Help: "Shown on the online ANNOUNCEMENTS screen, newest first, with its date; the first line reads as the " +
+		"headline in the list. A language with posts of its own sees only those; every other language sees the posts for all languages.",
+}}
+
+// NewsFeatures are both games' announcements for the admin API, by game ID.
+func NewsFeatures(store news.Store) map[int]*news.Posts {
+	return map[int]*news.Posts{
+		GameID:          {Module: NewsModule, GameID: GameID, Store: store},
+		TeamSabreGameID: {Module: NewsModule, GameID: TeamSabreGameID, Store: store},
+	}
+}
+
+// ForLanguage is what one language sees: its own messages when it has any,
+// else the messages for every language (locale "").
+func ForLanguage(msgs []storage.NewsMessage, lang string) []storage.NewsMessage {
+	pick := func(locale string) []storage.NewsMessage {
+		var out []storage.NewsMessage
+		for _, m := range msgs {
+			if m.Locale == locale {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+	if locale, ok := Languages[lang]; ok {
+		if own := pick(locale); len(own) > 0 {
+			return own
+		}
+	}
+	return pick("")
+}
 
 // NewsStore is where messages are kept (storage.News satisfies it).
 type NewsStore interface {
@@ -56,13 +107,14 @@ func NewNews(log *slog.Logger, store NewsStore) *News {
 	return &News{log: log, store: store}
 }
 
-// List is a game's list file: "<id>,<YYYY-MM-DD>,msg<id>.txt" lines, newest
-// first, ended by CRLF, the only line break the game's parser splits on.
-func (n *News) List(ctx context.Context, gameID int) ([]byte, error) {
+// List is a game's list file for a language: "<id>,<YYYY-MM-DD>,msg<id>.txt"
+// lines, newest first, ended by CRLF, the only line break the game splits on.
+func (n *News) List(ctx context.Context, gameID int, lang string) ([]byte, error) {
 	msgs, err := n.store.NewsMessages(ctx, gameID)
 	if err != nil {
 		return nil, err
 	}
+	msgs = ForLanguage(msgs, lang)
 	var b bytes.Buffer
 	b.WriteString("# id,date,file\r\n")
 	if len(msgs) == 0 {
@@ -122,7 +174,7 @@ func (n *News) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case !ok:
 		err = storage.ErrNotFound
 	case file == "list":
-		body, err = n.List(r.Context(), gameID)
+		body, err = n.List(r.Context(), gameID, lang)
 	default:
 		id, perr := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(file, "msg"), ".txt"), 10, 64)
 		if perr != nil || id < 0 || file != "msg"+strconv.FormatInt(id, 10)+".txt" {

@@ -7,10 +7,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/gstats"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/kv"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/storage"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/storage"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/gstats"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/kv"
 )
 
 var errNoStore = errors.New("gstats: storage unavailable")
@@ -55,6 +55,9 @@ func (g *Service) getpd(ctx context.Context, s *service.Session, p *peer, m kv.M
 		}
 		if keyed {
 			values, err := g.deps.Store.PersistValues(ctx, key, keys, since)
+			if err == nil && since.IsZero() {
+				values = g.withDefaults(key, keys, values)
+			}
 			data, modified = keyedData(values, keys)
 			return err
 		}
@@ -69,6 +72,8 @@ func (g *Service) getpd(ctx context.Context, s *service.Session, p *peer, m kv.M
 					return err
 				}
 			}
+			// A blob read of keyed values gets them as the SDK wrote them,
+			// \key\value (docs/services/gstats.md#persist-types-and-slots).
 			values, err := g.deps.Store.PersistValues(ctx, key, nil, since)
 			data, modified = keyedData(values, nil)
 			return err
@@ -95,8 +100,30 @@ func (g *Service) getpd(ctx context.Context, s *service.Session, p *peer, m kv.M
 	return service.Keep, nil
 }
 
-// keyedData is \x01key\x01value for each value, in the requested order when
-// keys were named, and the latest modification time.
+// withDefaults adds Options.KeyDefaults' value of each requested key never
+// stored (docs/services/gstats.md#persist-types-and-slots).
+func (g *Service) withDefaults(k storage.PersistKey, keys []string, values []storage.PersistValue) []storage.PersistValue {
+	if g.opts.KeyDefaults == nil {
+		return values
+	}
+	stored := make(map[string]bool, len(values))
+	for _, v := range values {
+		stored[v.Key] = true
+	}
+	for _, key := range keys {
+		if stored[key] {
+			continue
+		}
+		stored[key] = true
+		if v, ok := g.opts.KeyDefaults.PersistDefault(k, key); ok {
+			values = append(values, storage.PersistValue{Key: key, Value: v})
+		}
+	}
+	return values
+}
+
+// keyedData is \key\value for each value, in the requested order when keys
+// were named, and the latest modification time.
 func keyedData(values []storage.PersistValue, keys []string) ([]byte, time.Time) {
 	if len(keys) > 0 {
 		byKey := map[string]storage.PersistValue{}
@@ -115,9 +142,9 @@ func keyedData(values []storage.PersistValue, keys []string) ([]byte, time.Time)
 	var b bytes.Buffer
 	var latest time.Time
 	for _, v := range values {
-		b.WriteByte(1)
+		b.WriteByte('\\')
 		b.WriteString(v.Key)
-		b.WriteByte(1)
+		b.WriteByte('\\')
 		b.Write(cString(v.Value))
 		if v.Modified.After(latest) {
 			latest = v.Modified

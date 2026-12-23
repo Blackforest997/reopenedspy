@@ -1,6 +1,7 @@
 package natneg
 
 import (
+	"net"
 	"net/netip"
 	"testing"
 	"time"
@@ -43,4 +44,55 @@ func TestSymmetricMappingNeedsTwoServerSockets(t *testing.T) {
 	assert.True(t, symmetricMapping(c))
 	c.inits[1].addr = netip.MustParseAddrPort("198.51.100.1:5000")
 	assert.False(t, symmetricMapping(c))
+}
+
+func TestPlayedWindow(t *testing.T) {
+	m := newAdaptiveMemory()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	host, peer := netip.MustParseAddr("203.0.113.2"), netip.MustParseAddr("198.51.100.1")
+	key := newPairKey(host, peer)
+	m.introduced(now, key, "gmtest")
+	m.attempt(now, key, 1)
+	assert.Empty(t, m.played(now.Add(31*time.Second), host, "gmtest", 30*time.Second), "joined too late to be this pair")
+	assert.Equal(t, signalRetry, m.signal(key))
+	assert.Empty(t, m.played(now.Add(time.Second), host, "other", 30*time.Second))
+	assert.Equal(t, []pairKey{key}, m.played(now.Add(time.Second), host, "gmtest", 30*time.Second))
+	assert.Empty(t, m.signal(key))
+}
+
+// A game-socket INIT arriving after ERT probed the NN1 mapping: the old
+// answers say nothing about the endpoint CONNECT names.
+func TestFilteringNeedsTheProbedEndpoint(t *testing.T) {
+	s := &Service{opts: Options{PortProbe: &net.UDPConn{}}}
+	main, ipProbe := &driver{}, &driver{role: roleIPProbe}
+	nn1 := netip.MustParseAddrPort("198.51.100.1:5000")
+	c := &client{inits: []addrInfo{
+		{typ: serverNN1, addr: nn1, drv: main},
+		{typ: serverNN2, addr: nn1, drv: ipProbe},
+	}, probedAt: nn1, ertDone: true, proofs: []ertProof{{serverIPPortProbe, nn1}}}
+	assert.Equal(t, filterOpen, s.filtering(c))
+
+	game := netip.MustParseAddrPort("198.51.100.1:6000")
+	c.inits = append(c.inits, addrInfo{typ: serverGP, addr: game, drv: main})
+	assert.Equal(t, filterUnknown, s.filtering(c), "probes went to the NN1 port")
+	c.probedAt = game
+	assert.Equal(t, filterPort, s.filtering(c), "probed the game port, none got through")
+	c.proofs = append(c.proofs, ertProof{serverIPPortProbe, game})
+	assert.Equal(t, filterOpen, s.filtering(c))
+}
+
+// A game-socket INIT with use_game_port 0: the probes reach the game socket,
+// but CONNECT names NN1, so the game socket's openness keeps no retry direct.
+func TestDirectWorksNeedsTheAdvertisedEndpoint(t *testing.T) {
+	s := &Service{opts: Options{PortProbe: &net.UDPConn{}}}
+	main := &driver{}
+	game, nn1 := netip.MustParseAddrPort("198.51.100.1:6000"), netip.MustParseAddrPort("198.51.100.1:5000")
+	c0 := &client{publicIP: game.Addr(), probedAt: game, ertDone: true,
+		inits:  []addrInfo{{typ: serverGP, addr: game, drv: main}, {typ: serverNN1, addr: nn1, drv: main}},
+		proofs: []ertProof{{serverIPPortProbe, game}}}
+	c1 := &client{publicIP: netip.MustParseAddr("203.0.113.5")}
+	assert.Equal(t, filterOpen, s.filtering(c0))
+	assert.False(t, s.directWorks(c0, c1), "CONNECT names the unprobed NN1 port")
+	c0.useGamePort = true
+	assert.True(t, s.directWorks(c0, c1), "CONNECT names the probed game socket")
 }

@@ -14,11 +14,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/peerchat"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service"
-	pc "github.com/dead-game-entrepreneurs/reopenedspy/internal/service/peerchat"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/storage"
-	"github.com/dead-game-entrepreneurs/reopenedspy/tests/support/servicetest"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service"
+	pc "github.com/dead-game-entrepreneurs/renwspy/internal/service/peerchat"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/storage"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/peerchat"
+	"github.com/dead-game-entrepreneurs/renwspy/tests/support/servicetest"
 )
 
 // fakeAccounts knows profiles by uniquenick, or by nick for one without; the
@@ -52,12 +52,9 @@ func (f *fakeAccounts) LoginPreAuth(_ context.Context, token, challenge string) 
 	return pc.Profile{}, errors.New("bad token")
 }
 
-// RegisterUniquenick refuses a uniquenick another profile holds.
-func (f *fakeAccounts) RegisterUniquenick(_ context.Context, profileID, _ int, uniquenick string) error {
-	for _, p := range f.profiles {
-		if p.ProfileID != profileID && strings.EqualFold(p.Uniquenick, uniquenick) {
-			return errors.New("uniquenick in use")
-		}
+func (f *fakeAccounts) RegisterUniquenick(_ context.Context, _, _ int, uniquenick string) error {
+	if uniquenick == "Taken" {
+		return errors.New("uniquenick taken")
 	}
 	return nil
 }
@@ -80,9 +77,10 @@ func startWith(t *testing.T, opts pc.Options, edit func(*pc.Deps)) *server {
 	store := storage.NewMemory()
 	rt := servicetest.Runtime(t, "chat", store)
 	accounts := &fakeAccounts{profiles: map[string]pc.Profile{
-		"admin":  {UserID: 1, ProfileID: 100, Uniquenick: "Admin"},
-		"tester": {UserID: 2, ProfileID: 200, Uniquenick: "Tester"},
-		"newbie": {UserID: 3, ProfileID: 300, Nick: "Newbie"},
+		"admin":    {UserID: 1, ProfileID: 100, Uniquenick: "Admin"},
+		"tester":   {UserID: 2, ProfileID: 200, Uniquenick: "Tester"},
+		"wrestler": {UserID: 3, ProfileID: 300, Uniquenick: "Wrestler", NamespaceID: 7},
+		"newbie":   {UserID: 4, ProfileID: 400, NamespaceID: 1},
 	}}
 	require.NoError(t, store.SetPeerchatOper(context.Background(), 100, (1<<3)|(1<<7)|(1<<9)))
 	deps := pc.Deps{Accounts: accounts}
@@ -236,7 +234,7 @@ func TestRegisterNick(t *testing.T) {
 	// GameSpy Arcade's first chat login with a profile that has no uniquenick.
 	c := s.dial(t)
 	c.send("LOGIN 1 * secret :Newbie@mailbox")
-	c.expect(":s 707 * 3 300")
+	c.expect(":s 707 * 4 400")
 	c.send("USER newbie 127.0.0.1 s :realname")
 	c.send("NICK *")
 	c.expect(":s 709 * :No uniquenick registered")
@@ -261,7 +259,7 @@ func TestRegisterNick(t *testing.T) {
 	d, squatter := s.dial(t), s.dial(t)
 	squatter.register("Newbie-gs")
 	d.send("LOGIN 1 * secret :Newbie@mailbox")
-	d.expect(":s 707 * 3 300")
+	d.expect(":s 707 * 4 400")
 	d.send("NICK *")
 	d.expect(":s 709 * :No uniquenick registered")
 	d.send("REGISTERNICK 1 Newbie")
@@ -275,7 +273,7 @@ func TestRegisterNick(t *testing.T) {
 	// A nick sent before USER is kept.
 	k := s.dial(t)
 	k.send("LOGIN 1 * secret :Newbie@mailbox")
-	k.expect(":s 707 * 3 300")
+	k.expect(":s 707 * 4 400")
 	k.send("NICK Keeper")
 	k.send("REGISTERNICK 1 Rookie")
 	k.send("USER keeper 127.0.0.1 s :realname")
@@ -298,12 +296,50 @@ func TestRegisterNick(t *testing.T) {
 	f.send("REGISTERNICK 1 Nobody")
 	f.expect(`:s 711 * :0 \`)
 	f.send("LOGIN 1 * secret :Newbie@mailbox")
-	f.expect(":s 707 * 3 300")
-	f.send("REGISTERNICK 1 Tester")
+	f.expect(":s 707 * 4 400")
+	f.send("REGISTERNICK 1 Taken")
 	f.expect(`:s 711 * :0 \`)
 	f.send("USER newbie 127.0.0.1 s :realname")
 	f.send("NICK *")
 	f.expect(":s 709 * :No uniquenick registered")
+
+	// Partner namespaces get their own login nick.
+	p := s.dial(t)
+	p.send("LOGIN 7 * secret :Newbie@mailbox")
+	p.expect(":s 707 * 4 400")
+	p.send("USER newbie 127.0.0.1 s :realname")
+	p.send("NICK *")
+	p.expect(":s 709 * :No uniquenick registered")
+	p.send("REGISTERNICK 7 Grappler")
+	p.expect(":s 001 Grappler-thq :Welcome to the Matrix Grappler-thq")
+	p.until(" 377 ")
+	// Later ones only set the uniquenick.
+	p.send("REGISTERNICK 7 Bruiser")
+	p.send("PING :kept")
+	p.expect(":s PONG s :kept")
+}
+
+// A plain chatConnect (SvR 2005) sends USER without a username or realname
+// before NICK; it must still register (docs/services/peerchat.md#registration).
+func TestRegistrationEmptyUser(t *testing.T) {
+	s := start(t, pc.Options{})
+	c := s.dial(t)
+	c.send("USER  127.0.0.1 peerchat.gamespy.com :")
+	c.send("NICK _Wrestler")
+	c.until(":s 377 _Wrestler :Your backend ID is 1")
+	c.send("USRIP _Wrestler")
+	c.expect(":s 302 _Wrestler :_Wrestler=+X1lsaFvqsX|0@127.0.0.1")
+
+	d := s.dial(t)
+	d.send("USER bob 127.0.0.1 s :")
+	d.send("NICK Bob")
+	d.until(":s 377 Bob ")
+	d.send("WHOIS Bob")
+	d.expect(":s 311 Bob Bob bob * * :")
+
+	e := s.dial(t)
+	e.send("USER 127.0.0.1 s")
+	e.expect(":s 461 * USER :Not enough parameters")
 }
 
 func TestCrypt(t *testing.T) {

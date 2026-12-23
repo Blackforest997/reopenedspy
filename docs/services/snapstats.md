@@ -8,7 +8,7 @@ The shared stats pipeline for games that report results through
 [gstats](gstats.md) snapshots (`\newgame\` / `\updgame\`). GameSpy's
 backend turned those snapshots into each game's rankings, medals and
 leaderboards; OpenSpy published them to RabbitMQ for per-game processors.
-ReOpenedSpy runs one processor for every game and keeps the per-game part
+renwspy runs one processor for every game and keeps the per-game part
 to a `Ruleset`:
 
 ```
@@ -19,13 +19,19 @@ host ──\updgame\ done──▶ gstats ──push──▶ snapstats.Processo
 
 - **Push and sweep.** gstats hands each completed snapshot to
   `Processor.SnapshotCompleted`, which queues its ID without blocking the
-  host's connection; a sweep every `REOPENEDSPY_SNAPSTATS_POLL` picks up
+  host's connection; a sweep every `RENWSPY_SNAPSTATS_POLL` picks up
   anything dropped or left from before a restart. Both run on the
   processor's one goroutine, and a snapshot is applied only while
   unprocessed, then marked processed. Each sweep, and each pushed
   snapshot, first drains the game's backlog oldest first, batch after
   batch, so results apply in play order. While an older snapshot keeps
   failing, newer ones of that game wait for it.
+- **Flush.** `Processor.Flush(ctx, gameID)` has the processor's goroutine
+  drain that game's backlog now and waits for it, for a web page that must
+  show a result the client has just sent
+  ([Sniper Elite](../games/sniperelpc/README.md#which-rows)). The caller bounds
+  the wait with ctx; `ErrNotFlushed` reports a snapshot that failed to apply
+  (logged by the processor), so the game's pages may be behind.
 - **Unfinished snapshots.** A snapshot without a `done` update is kept for
   6 hours (`Options.Abandon`) and then marked processed without being
   applied. Games call `NewGame` at every round start but send the final
@@ -74,9 +80,10 @@ type Ruleset interface {
   `PlayerProgressPages`.
 - `Persist` derives slots from the page alone (no clock), so rewriting them
   is repeatable; anything dated belongs in the page, through `Add` or
-  `Refresh`. Slots are written with `storage.Persist.SetPersistData` for the
-  page's profile and game, typically public read-only (type 2), which clients
-  read with `\getpd\`.
+  `Refresh`. Slots are written for the page's profile and game, typically
+  public read-only (type 2), which clients read with `\getpd\`: a blob
+  (`SetPersistData`), or keyed values when `Slot.Values` is set
+  (`SetPersistValues`).
 - A ruleset that also implements `PlayerLister` (`Players(r Round) []Player`)
   names the players a round updates, for games whose snapshots identify
   players by other keys than `pid_<n>`. Mortal Kombat: Armageddon's reports
@@ -87,6 +94,16 @@ type Ruleset interface {
   update sent at sign-in. `Processor.IsMatch` answers for NAT negotiation's
   [success signal](natneg.md#adaptive-signals); a game without one counts
   every snapshot.
+- A ruleset that also implements `Ranker` has values that depend on every
+  page of the game: each player's standing (a rating against the field)
+  and the game's leaderboard document. `Rank(pages, now)` returns both;
+  `Ranked(page, standing)` sets a page's standing. The processor ranks the
+  game after each applied round, at startup and every hour (`RankEvery`,
+  so time windows move on), rewrites the slots of the pages whose standing
+  changed, and stores the document with `Deps.Boards` (base key `""`). A
+  profile whose slot write failed after its page was ranked keeps its slots
+  rewritten at each ranking until one succeeds (in memory; startup's sync
+  rewrites every slot).
 - Rules decide what a round means. Keep formulas that are not in the client
   (merit, ranks) computed from stored totals, so a change applies to every
   past round.
@@ -95,7 +112,11 @@ type Ruleset interface {
 | --- | --- | --- | --- |
 | Black Hawk Down, Team Sabre (PS2) | `blkhwkdnps2.Rules` | `stats` | rank, merit and medals, type 2 index 0 ([rank slot](../games/blkhwkdnps2/leaderboards.md#rank-slot)) |
 | Mortal Kombat: Armageddon (PS2, NTSC and PAL) | `kombat.Rules` with `mkarmps2.Game` | `mkstats` | none: the game reads its stats over HTTP ([stats site](../games/mkarmps2/README.md#stats-site)) |
+| WWE SmackDown! vs. RAW 2006 (PS2) | `smackdn2ps2.Rules` | `svr06_record` | My Record, type 3 index 60 ([smackdn2ps2](../games/smackdn2ps2/README.md#my-record)) |
+| Midnight Club 3: DUB Edition (PS2) | `mclub3ps2.Rules` | `mc3_stats` | none: the game reads its leaderboards over HTTP ([mclub3ps2](../games/mclub3ps2/README.md#stats)) |
 | Mortal Kombat: Deception (PS2, NTSC and PAL) | `kombat.Rules` with `mkdeceptionps2.Game` | `mkstats` | none, as Armageddon ([mkdeceptionps2](../games/mkdeceptionps2/README.md)) |
+| Sniper Elite (PC) | `sniperelpc.Rules` | `sniper_missions` | none: the game reads its leaderboards over HTTP ([sniperelpc](../games/sniperelpc/README.md)) |
+| Tony Hawk's Underground 1 and 2 (PC) | `thug.Rules` with `thug.THUG`, `thug.THUG2` | `thug_stats` | keyed rating, type 2 index 0, and each level's bests at its index; a `Ranker` for ratings and the `gamestats` boards ([stats](../games/thps5pc/README.md#stats)) |
 
 BF2142 keeps its own processor (`internal/games/bf2142/stats`) for its
 Stella stats site.
@@ -116,8 +137,11 @@ under (empty for snapshots stored before migration `0009`). Games make
 their players' proofs with it (the SDK's `GetChallenge`).
 
 Mortal Kombat: Armageddon checks `aut_0`
-([proofs](../games/mkarmps2/README.md#proofs)), Deception the same proof
-as `auth_0` ([proofs](../games/mkdeceptionps2/README.md#proofs)). That Black Hawk Down's
+([proofs](../games/mkarmps2/README.md#proofs)), Deception and Sniper Elite
+the same proof as `auth_0` ([proofs](../games/mkdeceptionps2/README.md#proofs),
+[sniperelpc](../games/sniperelpc/README.md#stats)). THUG checks every counted
+player's `auth_<n>`, which each player makes with the host's challenge
+([THUG](../games/thps5pc/README.md#snapshot)). That Black Hawk Down's
 `auth_<n>` keys are the same kind of proof is a **candidate** (not read from
 its client yet), and nothing checks them.
 
@@ -136,8 +160,9 @@ its client yet), and nothing checks them.
 Info: `game snapshot applied` (snapshot, game_id, host_profile_id, players).
 Debug: `player stats added`, `snapshot player has no profile`,
 `snapshot not counted`, `unfinished snapshot dropped`, `persist slots
-synced` (profiles, refreshed), `snapshot queue full; left for the sweep`.
-Error: processing and persist sync failures. Snapshot contents are not logged.
+synced` (profiles, refreshed), `standings ranked` (profiles, changed),
+`snapshot queue full; left for the sweep`.
+Error: processing, persist sync and ranking failures. Snapshot contents are not logged.
 
 ## Not done
 
@@ -145,7 +170,7 @@ Error: processing and persist sync failures. Snapshot contents are not logged.
   the players already added and the snapshot unprocessed. The retry finishes
   it without adding anyone twice (above), as long as fewer than 32 other
   snapshots reached those pages in between.
-- Only Mortal Kombat: Armageddon checks its proofs ([above](#proofs)). For
+- Only Mortal Kombat, Sniper Elite and THUG check their proofs ([above](#proofs)). For
   other games the `auth_<n>` proofs hosts send with each player are not
   checked, so a
   modified host could report rounds for any profile.

@@ -6,19 +6,21 @@ import (
 	"maps"
 	"net/netip"
 	"strings"
+	"time"
 
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/catalog"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/accounts"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/fesl"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/gp"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/gstats"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/natneg"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/peerchat"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/registry"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/snapstats"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/utmaster"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/storage"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/catalog"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/accounts"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/fesl"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/gp"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/gstats"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/natneg"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/peerchat"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/registry"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/snapstats"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/utmaster"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/storage"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/kvreader"
 )
 
 // The adapters below fit the shared accounts service and storage to each
@@ -320,9 +322,8 @@ func (u utPublisher) ServerRemoved(l utmaster.Listing) {
 	}
 }
 
-// mkProofs checks Mortal Kombat's report proofs (Armageddon aut_0, Deception
-// auth_0) with the same check as gstats' \authp\ by profile ID
-// (docs/games/mkarmps2/README.md#proofs).
+// mkProofs checks GenerateAuth report proofs (Mortal Kombat aut_0/auth_0,
+// Sniper Elite auth_0) as gstats' \authp\ by profile ID (docs/games/mkarmps2/README.md#proofs).
 type mkProofs struct{ a *accounts.Service }
 
 func (m mkProofs) CheckProof(ctx context.Context, profileID int64, challenge, proof string) (bool, error) {
@@ -339,6 +340,49 @@ type snapshotProcessors []gstats.SnapshotProcessor
 func (ps snapshotProcessors) SnapshotCompleted(ctx context.Context, s storage.GameSnapshot) {
 	for _, p := range ps {
 		p.SnapshotCompleted(ctx, s)
+	}
+}
+
+// playerJoins reports a listed server gaining a player to natneg (registry
+// listener; lock order master, then natneg). docs/services/natneg.md#adaptive-signals
+type playerJoins struct {
+	nn interface {
+		PlayerJoined(ip netip.Addr, game string)
+	}
+	now     func() time.Time
+	players map[string]playerCount
+	swept   time.Time
+}
+
+type playerCount struct {
+	n  int
+	at time.Time
+}
+
+// playerJoinsTTL drops a server's count once it stops sending heartbeats
+// (QR forgets it after 600 s, at times without an event).
+const playerJoinsTTL = 10 * time.Minute
+
+func (p *playerJoins) event(ev registry.Event) {
+	now := p.now()
+	if now.Sub(p.swept) >= time.Minute {
+		p.swept = now
+		maps.DeleteFunc(p.players, func(_ string, c playerCount) bool { return now.Sub(c.at) >= playerJoinsTTL })
+	}
+	s := ev.Server
+	if ev.Kind == registry.DeleteServer || s.Deleted || s.Game == nil {
+		delete(p.players, s.Key)
+		return
+	}
+	n := len(s.Players)
+	// QR v1 merges player rows and never drops one, so its numplayers is current.
+	if v, ok := s.Keys["numplayers"]; ok && (s.Version == 1 || n == 0) {
+		n = kvreader.Atoi(v)
+	}
+	prev, seen := p.players[s.Key]
+	p.players[s.Key] = playerCount{n, now}
+	if seen && n > prev.n {
+		p.nn.PlayerJoined(s.Addr.Addr(), s.Game.Name)
 	}
 }
 
@@ -359,3 +403,8 @@ func (m matchReports) SnapshotCompleted(_ context.Context, s storage.GameSnapsho
 	}
 	m.nn.MatchReported(addr.Addr(), g.Name)
 }
+
+// groupWaiting fills server lists' numwaiting from peerchat's group rooms.
+type groupWaiting struct{ w *peerchat.Waiting }
+
+func (g groupWaiting) Waiting(_, groupID int) (int, bool) { return g.w.Count(groupID), true }

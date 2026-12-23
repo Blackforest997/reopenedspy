@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/catalog"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/registry"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/sb/filter"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/catalog"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/registry"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/sb/filter"
 )
 
 // entry is a server or group as a list sees it (upstream MM::Server loaded
@@ -121,7 +121,8 @@ func (s *Service) servers(game *catalog.Game, fields []string, f filter.Filter, 
 }
 
 // groupKeys are a group's catalog extras, split as upstream's web backend
-// did (later duplicates win, a trailing key is dropped), and numservers.
+// did (later duplicates win, a trailing key is dropped), numservers and
+// numplayers (docs/services/sb.md#groups).
 func (s *Service) groupKeys(gameID int, g catalog.Group) map[string]string {
 	kv := map[string]string{}
 	if len(g.Other) > 1 {
@@ -130,7 +131,8 @@ func (s *Service) groupKeys(gameID int, g catalog.Group) map[string]string {
 			kv[parts[i-1]] = parts[i]
 		}
 	}
-	kv["numservers"] = strconv.Itoa(s.reg.GroupServers(gameID, g.ID))
+	servers, players := s.reg.GroupServers(gameID, g.ID)
+	kv["numservers"], kv["numplayers"] = strconv.Itoa(servers), strconv.Itoa(players)
 	return kv
 }
 

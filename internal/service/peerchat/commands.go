@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/peerchat"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/peerchat"
 )
 
 type handler func(ctx context.Context, so *Service, u *user, f []string)
@@ -23,7 +23,7 @@ var commands = map[string]command{
 	"CRYPT":         {false, 3, 0, 50, handleCrypt},
 	"NICK":          {false, 1, 0, 150, handleNick},
 	"REGISTERNICK":  {false, 2, 0, 150, handleRegisterNick},
-	"USER":          {false, 4, 0, 50, handleUser},
+	"USER":          {false, 3, 0, 50, handleUser},
 	"PING":          {false, 0, 0, 50, handlePing},
 	"PONG":          {false, 0, 0, 50, func(context.Context, *Service, *user, []string) {}},
 	"CDKEY":         {false, 1, 0, 50, handleCDKey},
@@ -82,10 +82,14 @@ func (so *Service) command(ctx context.Context, u *user, line string) {
 	}
 	if !ok {
 		so.numeric(u, 421, "", name+" :Unknown Command", false)
+		if cmd.fn != nil {
+			u.s.Log.Debug("peerchat command rejected", "command", name, "numeric", 421)
+		}
 		return
 	}
 	if len(f) < cmd.min+1 {
 		so.numeric(u, 461, "", name+" :Not enough parameters", false)
+		u.s.Log.Debug("peerchat command rejected", "command", name, "numeric", 461)
 		return
 	}
 	u.flood += cmd.weight
@@ -115,26 +119,27 @@ func handleCrypt(_ context.Context, so *Service, u *user, f []string) {
 
 func handleNick(_ context.Context, so *Service, u *user, f []string) {
 	nick := strings.TrimPrefix(f[1], ":")
-	switch {
-	case nick == "*" && u.uniquenick != "":
-		nick = u.uniquenick + "-gs"
-	case nick == "*":
-		so.numeric(u, 709, "", "No uniquenick registered", true)
-		return
-	case !peerchat.ValidNick(nick):
-		so.numeric(u, 432, nick, "Erroneous nickname", true)
-		return
+	if nick == "*" {
+		if u.uniquenick == "" {
+			so.numeric(u, 709, "", "No uniquenick registered", true)
+			return
+		}
+		nick = u.loginNick()
 	}
 	so.takeNick(u, nick)
 }
 
-// takeNick gives u nick: announced after registration, otherwise it may
-// complete registration.
+// takeNick gives u nick if it is valid and free: announced after
+// registration, otherwise it may complete registration.
 func (so *Service) takeNick(u *user, nick string) {
+	if !peerchat.ValidNick(nick) {
+		so.numeric(u, 432, nick, "Erroneous nickname", true)
+		return
+	}
 	key := peerchat.ToLower(nick)
 	if holder := so.nicks[key]; holder != nil && holder != u {
 		own := u.profileID != 0 && u.uniquenick != "" &&
-			(strings.EqualFold(nick, u.uniquenick) || strings.EqualFold(nick, u.uniquenick+"-gs"))
+			(strings.EqualFold(nick, u.uniquenick) || strings.EqualFold(nick, u.loginNick()))
 		if !own {
 			so.numeric(u, 433, nick, "Nickname is already in use", true)
 			return
@@ -156,13 +161,39 @@ func (so *Service) takeNick(u *user, nick string) {
 	so.maybeRegistered(u)
 }
 
+// partnerSuffixes are known partner namespaces' nick suffixes; other partner
+// namespaces get the bare uniquenick (docs/services/peerchat.md#login-nicks).
+var partnerSuffixes = map[int]string{7: "-thq"}
+
+// loginNick is the nick NICK * takes: GameSpy's namespaces get "-gs".
+func (u *user) loginNick() string {
+	if u.namespaceID <= 1 {
+		return u.uniquenick + "-gs"
+	}
+	return u.uniquenick + partnerSuffixes[u.namespaceID]
+}
+
+// handleUser also accepts the empty username and realname of a plain
+// chatConnect (docs/services/peerchat.md#registration).
 func handleUser(_ context.Context, so *Service, u *user, f []string) {
-	username, realname := f[1], peerchat.StripColon(f[4])
-	if !peerchat.ValidNick(username) {
+	var username, realname string
+	switch {
+	case len(f) > 4:
+		username, realname = f[1], strings.TrimPrefix(f[4], ":")
+	case strings.HasPrefix(f[3], ":"):
+		realname = strings.TrimPrefix(f[3], ":")
+	default:
+		so.numeric(u, 461, "", "USER :Not enough parameters", false)
+		u.s.Log.Debug("peerchat command rejected", "command", "USER", "numeric", 461)
+		return
+	}
+	if username == "" {
+		username = peerchat.PeerUsername(u.s.Peer, 0)
+	} else if !peerchat.ValidNick(username) {
 		so.numeric(u, 468, username, "Erroneous User", true)
 		return
 	}
-	if !peerchat.ValidNick(realname) {
+	if realname != "" && !peerchat.ValidNick(realname) {
 		so.numeric(u, 468, realname, "Erroneous Realname", true)
 		return
 	}
@@ -327,11 +358,11 @@ func handleRegisterNick(ctx context.Context, so *Service, u *user, f []string) {
 		so.numeric(u, 711, "", `0 \`, true)
 		return
 	}
-	u.uniquenick = uniquenick
-	u.s.Log.Info("peerchat uniquenick registered", "uniquenick", uniquenick)
+	u.uniquenick, u.namespaceID = uniquenick, namespace
+	u.s.Log.Info("peerchat uniquenick registered", "uniquenick", uniquenick, "namespaceid", namespace)
 	// A client whose NICK * got 709 waits here for 001 (docs/services/peerchat.md#registration).
 	if u.nick == "" {
-		so.takeNick(u, uniquenick+"-gs")
+		so.takeNick(u, u.loginNick())
 	}
 }
 

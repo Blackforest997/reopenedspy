@@ -7,7 +7,7 @@ Package `internal/service/registry`. Index: [services](README.md).
 Upstream's QR, SB and qr.service shared game-server state through Redis
 (database `ERedisDB_QR` for servers, `ERedisDB_SBGroups` for groups) and
 announced changes over RabbitMQ (`openspy.master` exchange, routing key
-`server.event`). ReOpenedSpy keeps that state in memory in one `Registry`, shared
+`server.event`). renwspy keeps that state in memory in one `Registry`, shared
 by the [QR](qr.md) and [SB](sb.md) services in the **master** runtime and
 guarded by its `Runtime.Mu`. Nothing is persisted: servers re-register within
 a heartbeat interval after a restart.
@@ -25,7 +25,7 @@ a heartbeat interval after a restart.
 | Counter `QRID` | `ServerID` (reuses the ID of the server last at that address, as `TryFindServerID` did) |
 | Sorted set per gamename (score = ID) | `Servers(gameID)`, ordered by ID |
 | Key TTL (600 s, refreshed by heartbeats and keepalives) | `Server.LastHeartbeat` and `Purge(now, ttl)` |
-| Group hashes `gamename:groupid:` and their `numservers` counters | The catalog's groups plus `GroupServers(gameID, groupID)` |
+| Group hashes `gamename:groupid:` and their `numservers` counters | The catalog's groups plus `GroupServers(gameID, groupID)` (servers and players) |
 
 The server key keeps upstream's form, `gamename:id:` with the gamename as the
 heartbeat spelled it; SB sends it as the `backend_id` key.
@@ -73,5 +73,5 @@ Ported from `openspy-core/code/qr/tasks/*.cpp` (the Redis layout),
 - Index entries live as long as their server; upstream expired each Redis
   key separately (all with the same 600 s TTL).
 - `numservers` is counted live from listed servers with a matching `groupid`
-  key; upstream kept counters (`groupid_set`) updated by events and resynced
+  key, along with the sum of their `numplayers` for SB's group lists; upstream kept counters (`groupid_set`) updated by events and resynced
   every 300 s.

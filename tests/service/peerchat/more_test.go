@@ -3,15 +3,17 @@ package peerchat_test
 import (
 	"crypto/md5"
 	"encoding/hex"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/peerchat"
-	pc "github.com/dead-game-entrepreneurs/reopenedspy/internal/service/peerchat"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/stats"
+	pc "github.com/dead-game-entrepreneurs/renwspy/internal/service/peerchat"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/stats"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/peerchat"
 )
 
 func TestKeys(t *testing.T) {
@@ -226,6 +228,52 @@ func TestReport(t *testing.T) {
 	assert.Empty(t, title.Lobbies)
 }
 
+// The staging room's creator is op, so the joiner's Peer SDK accepts its
+// launch; without chanprops for #GSP!, rooms were +r-less and nobody was op.
+func TestStagingRoomCreatorIsOp(t *testing.T) {
+	s := start(t, pc.Options{})
+	host, joiner := cryptClient(t, s), cryptClient(t, s)
+	host.register("Host")
+	joiner.register("Joiner")
+	host.send("JOIN #GSP!gmtest!Mroom")
+	host.until(" 366 ")
+	assert.Contains(t, host.line(), " MODE #gsp!gmtest!mroom +o Host")
+	host.send("MODE #GSP!gmtest!Mroom")
+	assert.Contains(t, host.line(), " 324 Host #gsp!gmtest!mroom +r")
+	joiner.send("JOIN #GSP!gmtest!Mroom")
+	names := joiner.until(" 353 ")
+	assert.Contains(t, names[len(names)-1], ":@Host ")
+
+	// Lobbies are not staging rooms.
+	joiner.send("JOIN #GSP!gmtest")
+	joiner.until(" 366 ")
+	joiner.send("MODE #GSP!gmtest")
+	mode := joiner.until(" 324 ")
+	assert.True(t, strings.HasSuffix(mode[len(mode)-1], " 324 Joiner #gsp!gmtest +"), mode[len(mode)-1])
+}
+
+// A logged-in creator's op record names its profile: a joiner from the same
+// IP (a household, carrier-grade NAT) must not become a second host.
+func TestStagingRoomCreatorRecordNamesProfile(t *testing.T) {
+	s := start(t, pc.Options{})
+	host, joiner := cryptClient(t, s), cryptClient(t, s)
+	host.send("LOGINPREAUTH tok chal")
+	host.expect(":s 707 * 2 200")
+	host.register("Host")
+	joiner.send("LOGIN 7 Wrestler secret")
+	joiner.expect(":s 707 * 3 300")
+	joiner.register("Joiner")
+	host.send("JOIN #GSP!gmtest!Mroom")
+	host.until(" 366 ")
+	joiner.send("JOIN #GSP!gmtest!Mroom")
+	names := joiner.until(" 353 ")
+	assert.Contains(t, names[len(names)-1], ":@Host Joiner")
+	host.send("PING :sync")
+	for _, l := range host.until("PONG") {
+		assert.NotContains(t, l, "+o Joiner")
+	}
+}
+
 // overlay serves fixed keys for profile 42, as the Peer SDK names it in the
 // username ("X<ip>X|42").
 type overlay map[string]string
@@ -262,4 +310,54 @@ func TestKeyOverlay(t *testing.T) {
 	// Bob has no profile in his username, so his keys are his own.
 	b.send(`SETCKEY #keys Bob :\b_0_2\3`)
 	b.expect(`:s 702 #keys #keys Bob BCAST :\b_0_2\3`)
+}
+
+// Group rooms' user counts feed server lists' numwaiting, which Peer SDK
+// lobby screens show (docs/services/peerchat.md#group-rooms).
+func TestGroupRoomWaiting(t *testing.T) {
+	waiting := pc.NewWaiting()
+	s := startWith(t, pc.Options{}, func(d *pc.Deps) { d.Waiting = waiting })
+	a, b := cryptClient(t, s), cryptClient(t, s)
+	a.register("Alpha")
+	b.register("Beta")
+	a.send("JOIN #GPG!2")
+	a.until(" 366 ")
+	b.send("JOIN #GPG!2")
+	b.until(" 366 ")
+	b.send("JOIN #GSP!gmtest!Room1")
+	b.until(" 366 ")
+	assert.Equal(t, 2, waiting.Count(2))
+	b.send("PART #GPG!2")
+	b.sync()
+	assert.Equal(t, 1, waiting.Count(2))
+	a.send("QUIT :bye")
+	require.Eventually(t, func() bool { return waiting.Count(2) == 0 }, time.Second, 5*time.Millisecond)
+}
+
+// Members are listed in join order: SvR 2006 takes the first player of a
+// staging room as its host, and upstream's string-sorted IDs put user 10
+// before user 9 (docs/services/peerchat.md#member-order).
+func TestMembersInJoinOrder(t *testing.T) {
+	s := start(t, pc.Options{})
+	for i := range 8 {
+		s.dial(t).register("Filler" + strconv.Itoa(i))
+	}
+	host, joiner := s.dial(t), s.dial(t)
+	host.register("Host")
+	joiner.register("Joiner")
+	host.send("JOIN #GSP!gmtest!Mroom")
+	host.until(" 366 ")
+	joiner.send("JOIN #GSP!gmtest!Mroom")
+	names := joiner.until(" 353 ")
+	assert.Contains(t, names[len(names)-1], ":@Host @Joiner ")
+	joiner.until(" 366 ")
+	joiner.send(`GETCKEY #GSP!gmtest!Mroom * 001 0 :\username`)
+	var replies []string
+	for _, l := range joiner.until(" 703 ") {
+		if strings.Contains(l, " 702 ") {
+			replies = append(replies, l)
+		}
+	}
+	assert.Equal(t, []string{`:s 702 Joiner #gsp!gmtest!mroom Host 001 :\host`,
+		`:s 702 Joiner #gsp!gmtest!mroom Joiner 001 :\joiner`}, replies)
 }

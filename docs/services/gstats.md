@@ -1,6 +1,6 @@
 # gstats
 
-Package `internal/service/gstats` (wire format: `internal/protocol/gstats`,
+Package `internal/service/gstats` (wire format: `pkg/protocol/gstats`,
 storage: `storage.Persist`, `storage.CDKeys`). Index: [services](README.md).
 
 ## Role
@@ -77,15 +77,36 @@ A slot holds either one binary blob (`kv` 0) or keyed values (`kv` 1):
   created or replaced. A write with no pairs fails (`\setpdr\0`, `\mod\0`).
 - **Blob read (`keys` absent or empty):** the data, or `\length\0\data\`
   with success 1 when none. When there is no blob and `keys` was sent empty,
-  every keyed value is returned as below.
+  every keyed value is returned as `\key\value` text, the form the SDK
+  wrote them in (key order).
 - **Keyed read (`keys` names at least one key):** `keys` is `\x01`-separated
-  names. Reply data is `\x01key\x01value` per key found, in the requested
-  order (key order when all), and `\mod\` is the latest key's time.
+  names (the SDK turns the game's `\` into `\x01`). Reply data is
+  `\key\value` per key found, in the requested order (key order when all),
+  and `\mod\` is the latest key's time. **Client** (THUG `0x4dbae0`, THUG 2
+  `0x54ccf0`): the SDK hands the data over unchanged (no `\x01` handling in
+  THUG's `getpdr` path, `0x5d1300`), and the games split it on `\`
+  ([THUG](../games/thps5pc/README.md#persist-slots)).
+- **Defaults (`Options.KeyDefaults`):** a keyed read without `mod` gets the
+  hook's value for each requested key never stored. It has no `\mod\`
+  time. THUG's SDK passes an empty reply's data as the `\final\` that
+  follows it, and the game then crashes
+  ([THUG](../games/thps5pc/README.md#crash-after-login)), so
+  `thug.Defaults` answers its keys with `0`.
 - **`mod`:** when positive, only data modified at or after that Unix time is
   returned; otherwise the slot reads as empty.
 - A read for a profile the accounts service does not know answers `\getpdr\0`.
 
 Modification times are stored in whole seconds.
+
+**Client** (WWE SmackDown! vs. Raw 2006 `OnlineMenu.bin`): a staging-room
+host writes `ptype` 3 index 0 as keyed `\dataNN\<name>:<size>:<crc>`
+entries and its records as blobs at index NN. A joiner reads index 0 with
+`GetPersistData` (empty `keys`, `0x5a49d0`) and parses backslash-separated
+`\dataNN\` entries (`0x5a45a0`); the SDK hands `getpdr` data over unchanged
+(`0x60b4f8`, `0x609640`), so `\x01` separators match no entry. **Observed**
+on 2026-12-14 in the PCSX2 debugger: with the host listed first ([peerchat
+member order](peerchat.md#member-order)), the joiner still had no host
+record in slot 0 when it gave up.
 
 ### Profile authentication
 
@@ -237,6 +258,10 @@ Intentional differences:
   SDK's trailing NUL and cut it when replying, which reads the same.
 - Keyed reads return keys in request order (key order when all); upstream
   returned database order.
+- Keyed values are returned as `\key\value` text, by blob reads (empty
+  `keys`) and by reads naming keys; upstream returned `\x01key\x01value` for
+  every keyed read (`server/commands/handle_getpd.cpp`), which THUG's
+  stats screens cannot parse (above).
 - A keyed write with an empty value stores the empty value; upstream deleted
   and then re-created it, which ends the same.
 - A failed proof no longer adds profile 0 to the proved set.
@@ -261,6 +286,9 @@ Intentional differences:
 - Clients format `gs_sesskey` with eight hex digits for keys below
   0x10000000 (so any padding agrees).
 - Keyed reads in request order are accepted by clients.
+- **Candidate:** SvR 2006 joins load the host's record with `\key\value`
+  blob reads of keyed slots; reads that name keys (GameSpy Arcade's
+  `chaticon`, `chatclubs`) work with `\x01` separators.
 - The one-hour idle timeout does not cut off long game sessions.
 - CD key `authp` proof: hex MD5 of the plaintext key and `gs_sesskey`.
 - A game that stored a blob reads it back through `GetPersistData`

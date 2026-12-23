@@ -63,12 +63,12 @@ The challenge is 20 characters: 6 random alphanumerics, one hex digit
 `8`-`f` when the game has `catalog.FlagQueryChallenge` (backend flag 128,
 upstream `QR2_OPTION_USE_QUERY_CHALLENGE`) or `0`-`7` otherwise, one random
 hex digit, then the sender's IPv4 address (8 upper-case hex digits) and port
-(4). Implemented in `internal/protocol/qr2.NewChallenge`.
+(4). Implemented in `pkg/protocol/qr2.NewChallenge`.
 
 ## QR version 1
 
 Text in `\key\value` form, parsed with upstream KVReader rules
-(`internal/protocol/kvreader`). Errors are never sent: upstream disabled
+(`pkg/protocol/kvreader`). Errors are never sent: upstream disabled
 `\error\` replies because some games answer them with more errors.
 
 | First key | From | Effect | Reply |
@@ -103,20 +103,20 @@ address-restricted NAT accepts datagrams from any port of an address it has
 sent to, and every host has sent its heartbeats to the master. A probe from
 the master's address therefore gets through, and the server is listed as
 directly reachable. Clients then query it cold, skip NAT negotiation, and
-cannot join. ReOpenedSpy binds the prober to `REOPENEDSPY_QR_PROBER_IP` (default
-`REOPENEDSPY_NATNEG_SECOND_IP`, else the bind address), and warns at startup
+cannot join. renwspy binds the prober to `RENWSPY_QR_PROBER_IP` (default
+`RENWSPY_NATNEG_SECOND_IP`, else the bind address), and warns at startup
 when that is the master's address. With a single address, games that
 negotiate are still listed correctly: server browsing never lists a server
 reporting `natneg` = 1 as directly reachable
-([`REOPENEDSPY_SB_PREFER_NATNEG`](sb.md#reachability), default on with
+([`RENWSPY_SB_PREFER_NATNEG`](sb.md#reachability), default on with
 natneg), so its clients negotiate and connect directly without a relay. Keep
 the prober on for games without NAT negotiation (Dead Heat 2005, MOH Pacific
 Assault): a probed reply is the only way their servers are listed as
-joinable. `REOPENEDSPY_QR_PROBER_PORT=0` turns it off for every game.
+joinable. `RENWSPY_QR_PROBER_PORT=0` turns it off for every game.
 
 Observed in a local test on 2026-12-11: Black Hawk Down (PS2) hosted in
 PCSX2's Sockets network mode, which puts the PS2 behind PCSX2's own
-address-restricted NAT, on the same PC as ReOpenedSpy. The probe from the
+address-restricted NAT, on the same PC as renwspy. The probe from the
 master's address was answered, so a second console's direct queries were
 dropped. The joiner read 0 of 0 players ("THE SERVER IS FULL") and Find
 Games listed nothing. With the prober off, the game negotiated through natneg
@@ -127,7 +127,7 @@ own host as well.
 
 `Deps.Country` (`qr.CountryResolver`, optional) is asked for the country of
 each new server's IP and fills the basic `country` field SB lists. Upstream
-used a MaxMind GeoIP database; ReOpenedSpy adds no dependency, so the lead or an
+used a MaxMind GeoIP database; renwspy adds no dependency, so the lead or an
 operator can plug one in. It runs with `Runtime.Mu` held and must answer
 from memory.
 

@@ -2,10 +2,11 @@ package natneg
 
 import (
 	"net/netip"
+	"slices"
 	"time"
 
-	nn "github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/natneg"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/relay"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/relay"
+	nn "github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/natneg"
 )
 
 var zeroAddr = netip.AddrPortFrom(netip.IPv4Unspecified(), 0)
@@ -16,6 +17,12 @@ type addrInfo struct {
 	typ  serverType
 	addr netip.AddrPort
 	drv  *driver
+}
+
+// ertProof is a probe that got through to target, the endpoint it was sent to.
+type ertProof struct {
+	typ    serverType
+	target netip.AddrPort
 }
 
 // client is one side of a session (NatNegSessionClient).
@@ -29,10 +36,15 @@ type client struct {
 	publicIP    netip.Addr
 	inits       []addrInfo
 
-	erts       []addrInfo
-	lastERT    time.Time
-	ertResends int
-	ertDone    bool
+	erts     []addrInfo
+	proofs   []ertProof // erts with the endpoint probed, for filtering
+	probedAt netip.AddrPort
+	// probedSince is when probes first went to probedAt after another target.
+	probedSince time.Time
+	firstERT    time.Time
+	lastERT     time.Time
+	ertResends  int
+	ertDone     bool
 
 	connectTo      netip.AddrPort
 	lastConnect    time.Time
@@ -51,6 +63,20 @@ func (c *client) find(typ serverType) *addrInfo {
 		}
 	}
 	return nil
+}
+
+// ertTarget is the INIT that ERT probes go to: the game socket's, else NN1's.
+func (c *client) ertTarget() *addrInfo {
+	if t := c.find(serverGP); t != nil {
+		return t
+	}
+	return c.find(serverNN1)
+}
+
+// proved reports that probe typ got through to the current ERT target.
+func (c *client) proved(typ serverType) bool {
+	t := c.ertTarget()
+	return t != nil && slices.Contains(c.proofs, ertProof{typ, t.addr})
 }
 
 func (c *client) gotRemoteData() uint8 {
@@ -91,7 +117,16 @@ type session struct {
 func (s *Service) waitERT() bool { return s.opts.Mode != relay.ModeRelay }
 
 func (s *Service) complete(sess *session) bool {
-	return sess.clients[0].complete(s.waitERT()) && sess.clients[1].complete(s.waitERT())
+	c0, c1 := &sess.clients[0], &sess.clients[1]
+	if !c0.complete(false) || !c1.complete(false) {
+		return false
+	}
+	// A pair whose INITs already decide the relay waits for no probe
+	// (docs/services/natneg.md#one-public-address).
+	if !s.waitERT() || (s.opts.Mode == relay.ModeAdaptive && privateUnusable(c0, c1)) {
+		return true
+	}
+	return c0.complete(true) && c1.complete(true)
 }
 
 func (s *Service) handleInit(drv *driver, from netip.AddrPort, p nn.Packet) {
@@ -175,6 +210,13 @@ func (s *Service) handleERTAck(drv *driver, from netip.AddrPort, p nn.Packet) {
 			if c.find(typ) == nil {
 				c.erts = append(c.erts, rec)
 			}
+			// SDKs ack from their negotiation socket, so the ack proves the probed
+			// endpoint; one soon after a retarget may answer the old one.
+			proof := ertProof{typ, c.probedAt}
+			fresh := c.probedSince.IsZero() || s.rt.Now().Sub(c.probedSince) >= s.opts.RetryInterval/2
+			if c.probedAt.IsValid() && fresh && !slices.Contains(c.proofs, proof) {
+				c.proofs = append(c.proofs, proof)
+			}
 			return
 		}
 	}
@@ -215,6 +257,9 @@ func (s *Service) handleConnectAck(from netip.AddrPort, p nn.Packet) {
 // sendERTRequests probes c from each probe socket it has not answered yet.
 func (s *Service) sendERTRequests(c *client) {
 	c.lastERT = s.rt.Now()
+	if c.firstERT.IsZero() {
+		c.firstERT = c.lastERT
+	}
 	if c.find(serverGP) == nil && c.find(serverNN1) == nil {
 		return
 	}
@@ -222,19 +267,23 @@ func (s *Service) sendERTRequests(c *client) {
 		typ serverType
 		r   role
 	}{{serverPortProbe, rolePortProbe}, {serverIPProbe, roleIPProbe}, {serverIPPortProbe, roleIPPortProbe}} {
-		if c.find(p.typ) == nil {
+		if !c.proved(p.typ) {
 			s.sendERT(c, p.r)
 		}
 	}
 }
 
 func (s *Service) sendERT(c *client, r role) {
-	target := c.find(serverGP)
-	if target == nil {
-		target = c.find(serverNN1)
-	}
+	target := c.ertTarget()
 	if target == nil {
 		return
+	}
+	if c.probedAt != target.addr {
+		if c.probedAt.IsValid() {
+			// A new target gets its own ERTWindow.
+			c.probedSince, c.firstERT = s.rt.Now(), s.rt.Now()
+		}
+		c.probedAt = target.addr
 	}
 	if s.probes[r] == nil {
 		s.log.Debug("natneg ert skipped", "probe", r.String(), "reason", "unset", "cookie", c.cookie)
@@ -251,9 +300,9 @@ func (s *Service) resendERT(c *client, now time.Time) {
 	if c.lastERT.IsZero() || now.Sub(c.lastERT) > s.opts.RetryInterval {
 		c.ertResends++
 		s.sendERTRequests(c)
-		if c.ertResends >= maxResends {
-			c.ertDone = true
-		}
+	}
+	if c.ertResends >= maxResends || now.Sub(c.firstERT) >= s.opts.ERTWindow {
+		c.ertDone = true
 	}
 }
 

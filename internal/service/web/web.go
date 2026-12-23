@@ -4,6 +4,7 @@ package web
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -23,8 +24,73 @@ type Route struct {
 
 // Mux is the web listener's handler.
 type Mux struct {
-	routes []Route
-	log    *slog.Logger
+	routes  []Route
+	log     *slog.Logger
+	aliases []DomainAlias
+}
+
+// DomainAlias makes hosts under From route as the same names under To
+// (motd.renwspy.com as motd.gamespy.com; docs/services/web.md#domain-aliases).
+type DomainAlias struct{ From, To string }
+
+// DefaultDomainAliases is RENWSPY_WEB_DOMAIN_ALIASES' default: the name
+// renwspy-client and patched executables put in place of gamespy.com.
+const DefaultDomainAliases = "renwspy.com=gamespy.com"
+
+// ParseDomainAliases reads "from=to" pairs separated by commas; "off" is none.
+func ParseDomainAliases(v string) ([]DomainAlias, error) {
+	v = strings.TrimSpace(v)
+	if v == "" || strings.EqualFold(v, "off") {
+		return nil, nil
+	}
+	var out []DomainAlias
+	for part := range strings.SplitSeq(v, ",") {
+		from, to, ok := strings.Cut(strings.ToLower(strings.TrimSpace(part)), "=")
+		from, to = strings.Trim(strings.TrimSpace(from), "."), strings.Trim(strings.TrimSpace(to), ".")
+		if !ok || !domainName(from) || !domainName(to) || from == to {
+			return nil, fmt.Errorf("want from=to domain pairs, not %q", part)
+		}
+		out = append(out, DomainAlias{From: from, To: to})
+	}
+	return out, nil
+}
+
+// domainName reports whether v is a dotted name of letters, digits and inner hyphens.
+func domainName(v string) bool {
+	labels := strings.Split(v, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, l := range labels {
+		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return false
+		}
+		for _, c := range l {
+			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Alias adds domain aliases to m and returns it.
+func (m *Mux) Alias(aliases ...DomainAlias) *Mux {
+	m.aliases = append(m.aliases, aliases...)
+	return m
+}
+
+// Canonical is host with the first matching alias applied.
+func (m *Mux) Canonical(host string) string {
+	for _, a := range m.aliases {
+		if host == a.From {
+			return a.To
+		}
+		if rest, ok := strings.CutSuffix(host, "."+a.From); ok {
+			return rest + "." + a.To
+		}
+	}
+	return host
 }
 
 // NewMux returns a mux over routes; for a host, the longest matching prefix
@@ -85,7 +151,7 @@ func (m *Mux) match(host, path string) (Route, bool) {
 
 func (m *Mux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host := RequestHost(r)
-	rt, ok := m.match(host, r.URL.Path)
+	rt, ok := m.match(m.Canonical(host), r.URL.Path)
 	m.log.Debug("web request", "ip", ClientIP(r), "method", r.Method, "host", host, "path", r.URL.Path, "route", rt.Name)
 	if !ok {
 		http.NotFound(w, r)
@@ -107,6 +173,8 @@ type Handlers struct {
 	// serves its game prefixes on the same hosts.
 	GSA       http.Handler
 	GameStats Prefixed
+	// Conntest is the Nintendo Wi-Fi Connection test (internal/service/nas).
+	Conntest http.Handler
 	// Extra are game-owned sites on other hosts (Black Hawk Down's news).
 	Extra []Route
 }
@@ -119,6 +187,7 @@ var (
 	SakeHosts        = []string{"*.sake.gamespy.com"}
 	MOTDHosts        = []string{"motd.gamespy.com", "*.motd.gamespy.com", "gamespyarcade.com", "www.gamespyarcade.com", "www.gamespyid.com", "webservices.gamespyid.com"}
 	StellaHosts      = []string{"stella.prod.gamespy.com"}
+	ConntestHosts    = []string{"conntest.nintendowifi.net"}
 	// GameStatsHosts serve the per-game stats sites (Mortal Kombat asks
 	// gamestats.gamespy.com/<gamename>/...); the MOTD hosts serve them too.
 	GameStatsHosts = []string{"gamestats.gamespy.com", "*.gamestats.gamespy.com"}
@@ -141,6 +210,7 @@ func DefaultRoutes(h Handlers) []Route {
 		add("gamestats", append(append([]string{}, MOTDHosts...), GameStatsHosts...), h.GameStats.Prefixes(), h.GameStats)
 	}
 	add("stella", StellaHosts, nil, h.Stella)
+	add("conntest", ConntestHosts, nil, h.Conntest)
 	for _, r := range h.Extra {
 		add(r.Name, r.Hosts, r.Prefixes, r.Handler)
 	}

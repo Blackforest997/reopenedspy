@@ -3,6 +3,7 @@ package gp_test
 import (
 	"bufio"
 	"context"
+	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -11,14 +12,15 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	gpwire "github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/gp"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/kv"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/accounts"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/gp"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/stats"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/storage"
-	"github.com/dead-game-entrepreneurs/reopenedspy/tests/support/servicetest"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/games/conflictsops2"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/accounts"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/gp"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/stats"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/storage"
+	gpwire "github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/gp"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/kv"
+	"github.com/dead-game-entrepreneurs/renwspy/tests/support/servicetest"
 )
 
 type cdkeys struct{ keys map[int64]string }
@@ -109,11 +111,12 @@ func (c *client) readRaw() string {
 	return strings.TrimSuffix(s, `\final\`)
 }
 
+// closed requires the server to have closed the connection (EOF), not a timeout.
 func (c *client) closed() {
 	c.t.Helper()
 	c.c.SetReadDeadline(time.Now().Add(2 * time.Second))
 	_, err := c.r.ReadByte()
-	require.Error(c.t, err)
+	require.ErrorIs(c.t, err, io.EOF)
 }
 
 // login signs in with nick@email and checks the server's proof.
@@ -215,18 +218,28 @@ func TestNewUser(t *testing.T) {
 	require.Equal(t, "KEY1", e.keys.keys[pid])
 	c.login("aria", "aria@mail", "")
 
-	c2 := e.dial()
-	c2.send(`\newuser\\email\aria@mail\nick\x\password\secret1\uniquenick\ariau\namespaceid\1\id\3`)
-	m = c2.read()
+	// Each refusal is fatal and closes the connection (docs/services/gp.md#upstream).
+	refused := func(msg string) kv.Message {
+		t.Helper()
+		c := e.dial()
+		c.send(msg)
+		m := c.read()
+		require.True(t, m.Has("fatal"), m)
+		c.closed()
+		return m
+	}
+	m = refused(`\newuser\\email\aria@mail\nick\x\password\secret1\uniquenick\ariau\namespaceid\1\id\3`)
 	require.Equal(t, "516", m.Value("err"))
 	require.Equal(t, strconv.FormatInt(pid, 10), m.Value("pid"))
 	require.Equal(t, "3", m.Value("id"))
-	c2.send(`\newuser\\email\aria@mail\nick\y\password\wrong\namespaceid\1\id\4`)
-	require.Equal(t, "514", c2.read().Value("err"))
-	c2.send(`\newuser\\email\b@mail\nick\b\password\x\uniquenick\#no\namespaceid\1\id\5`)
-	require.Equal(t, "515", c2.read().Value("err"))
-	c2.send(`\newuser\\nick\b\password\x`)
-	require.Equal(t, "1", c2.read().Value("err"))
+	require.Equal(t, "514", refused(`\newuser\\email\aria@mail\nick\y\password\wrong\namespaceid\1\id\4`).Value("err"))
+	require.Equal(t, "515", refused(`\newuser\\email\b@mail\nick\b\password\x\uniquenick\#no\namespaceid\1\id\5`).Value("err"))
+	require.Equal(t, "1", refused(`\newuser\\nick\b\password\x`).Value("err"))
+
+	// After a refused name, a new connection registers another (TOCA Race Driver 3's retry).
+	c2 := e.dial()
+	c2.send(`\newuser\\email\b@mail\nick\B1234\password\x\uniquenick\B1234\namespaceid\1\id\1`)
+	require.Equal(t, "nur", c2.read().Command())
 
 	c3 := e.dial()
 	c3.send(`\newuser\\email\c@mail\nick\c\password\x\cdkey\K\gamename\nosuchgame\id\6`)
@@ -300,6 +313,35 @@ func TestBuddies(t *testing.T) {
 	require.Equal(t, `\bm\6\f\`+bs+`\msg\I have revoked you from my list.|signed|d41d8cd98f00b204e9800998ecf8427e`, ca2.readRaw())
 	ca.send(`\delbuddy\\sesskey\1\delprofileid\` + bs)
 	require.Equal(t, "2817", ca.read().Value("err"))
+}
+
+// TestRequestReasonHook: a recipient's game rewrites the reason, per session,
+// live and at login (docs/games/conflictsops2/README.md#buddy-requests).
+func TestRequestReasonHook(t *testing.T) {
+	e := setup(t, gp.Options{RequestReasons: map[string]func(string) string{
+		conflictsops2.Gamename: conflictsops2.RequestReason}}, accounts.Options{})
+	a := e.register("aria@mail", "aria", "", 1)
+	b := e.register("brom@mail", "brom", "", 1)
+	c := e.register("cole@mail", "cole", "", 1)
+	as, bs, cs := strconv.FormatInt(a.ID, 10), strconv.FormatInt(b.ID, 10), strconv.FormatInt(c.ID, 10)
+	const sig = "|signed|d41d8cd98f00b204e9800998ecf8427e"
+	ca, cb, cb2 := e.dial(), e.dial(), e.dial()
+	ca.login("aria", "aria@mail", `\gamename\conflictsops2`)
+	cb.login("brom", "brom@mail", `\gamename\conflictsops2`)
+	cb2.login("brom", "brom@mail", `\gamename\gslive`)
+
+	ca.send(`\addbuddy\\sesskey\1\newprofileid\` + bs + `\reason\aa`)
+	require.Equal(t, `\bm\2\f\`+as+`\msg\aa    `+sig, cb.readRaw(), "Conflict drops the last four bytes")
+	require.Equal(t, `\bm\2\f\`+as+`\msg\aa`+sig, cb2.readRaw(), "other games get the reason as sent")
+
+	cc := e.dial()
+	cc.login("cole", "cole@mail", "")
+	cc.send(`\addbuddy\\sesskey\1\newprofileid\` + as)
+	require.Equal(t, `\bm\2\f\`+cs+`\msg\    `+sig, ca.readRaw(), "the client's default reason is empty")
+
+	cb3 := e.dial()
+	cb3.login("brom", "brom@mail", `\gamename\conflictsops2`)
+	require.Equal(t, `\bm\2\f\`+as+`\msg\aa    `+sig, cb3.readRaw(), "pending requests at login")
 }
 
 func localPort(c *client) string {

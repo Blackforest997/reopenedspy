@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 
-PUBLIC_DIRS = ("cmd", "internal", "tests", "scripts", "tools", "deploy", "docs", ".github")
+PUBLIC_DIRS = ("cmd", "internal", "pkg", "tests", "scripts", "tools", "deploy", "docs", "assets", ".github")
 PUBLIC_FILES = ("README.md", "AGENTS.md", "CLAUDE.md", ".coderabbit.yaml", "THIRD_PARTY_NOTICES.md", "LICENSE",
                 "compose.yaml", "Dockerfile", ".dockerignore", ".gitignore", ".env.example", "go.mod", "go.sum")
 PATTERNS = {
@@ -22,12 +22,18 @@ PATTERNS = {
     "personal home path": re.compile(r"/(?:home|Users)/[A-Za-z0-9_.-]+/"),
     "email address": re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
 }
+# Shared contracts copied verbatim from the operator's infrastructure repo may
+# show addresses at reserved example domains (RFC 2606) in their examples.
+VERBATIM_CONTRACTS = (("docs", "admin-api.md"),)
+EXAMPLE_DOMAINS = {"example.org", "example.com", "example.net"}
 DOCUMENTATION_NETWORKS = tuple(ipaddress.IPv4Network(value) for value in
                              ("0.0.0.0/32", "127.0.0.0/8", "192.0.2.0/24", "198.51.100.0/24",
                               "203.0.113.0/24", "255.255.255.255/32",
+                              # Synthetic LAN fixtures, for code that treats LAN addresses specially.
+                              "10.0.0.0/24",
                               # Multicast: rejected-address test cases, never infrastructure.
                               "224.0.0.0/4"))
-# README and documentation images: docs/images/*.jpg|*.png whose bytes are that format.
+# README, documentation and brand images (docs/images/, assets/): *.jpg|*.png whose bytes are that format.
 IMAGE_SIGNATURES = {".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".png": b"\x89PNG\r\n\x1a\n"}
 FORBIDDEN_SUFFIXES = (".pem", ".key", ".pfx", ".p12", ".iso", ".ovl", ".umd", ".ps2", ".pcap", ".pcapng", ".log", ".raw", ".pyc", ".bin", ".irx", ".img", ".p2s", ".elf", ".soz", ".unpacked", ".lin", ".data")
 
@@ -52,7 +58,8 @@ def inspect(path: Path) -> list[tuple[int, str]]:
     if path.is_symlink():
         return [(0, "symlink requires separate review")]
     signature = IMAGE_SIGNATURES.get(path.suffix.lower())
-    if signature and path.parent.name == "images" and path.parent.parent.name == "docs":
+    image_dir = (path.parent.name == "images" and path.parent.parent.name == "docs") or "assets" in path.parts[:-1]
+    if signature and image_dir:
         with path.open("rb") as image:
             if image.read(len(signature)) == signature:
                 return []
@@ -61,8 +68,14 @@ def inspect(path: Path) -> list[tuple[int, str]]:
         content = path.read_text(encoding="utf-8")
     except (UnicodeDecodeError, OSError):
         return [(0, "unreadable or non-text artifact")]
+    contract = tuple(path.parts[-2:]) in VERBATIM_CONTRACTS
     for number, line in enumerate(content.splitlines(), 1):
         for label, pattern in PATTERNS.items():
+            if contract and label == "email address":
+                if any(match.group().rsplit("@", 1)[1].lower() not in EXAMPLE_DOMAINS
+                       for match in pattern.finditer(line)):
+                    findings.append((number, label))
+                continue
             if pattern.search(line):
                 findings.append((number, label))
         for match in re.finditer(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", line):

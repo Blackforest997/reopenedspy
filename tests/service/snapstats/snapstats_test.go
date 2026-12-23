@@ -11,8 +11,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/snapstats"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/storage"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/snapstats"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/storage"
 )
 
 const gameID = 4242
@@ -425,4 +425,30 @@ func TestFailingOlderBehindUnfinishedWindow(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(pg.Data, &got))
 	require.Equal(t, []int64{older, live, next}, got.IDs)
+}
+
+// Flush applies a game's completed snapshots on Run's goroutine before it
+// returns, so a read right after sees them (Sniper Elite's own-row request).
+func TestFlush(t *testing.T) {
+	f := setup(t, countRules{})
+	// Only Flush may apply snapshots here: no sweep runs during the test.
+	f.proc = snapstats.New(nil, snapstats.Deps{Snapshots: f.store, Pages: f.flaky, Profiles: f.store, Persist: f.flaky},
+		snapstats.Options{Rulesets: map[int]snapstats.Ruleset{gameID: countRules{}}, PollInterval: time.Hour})
+	stopped, cancelStopped := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancelStopped()
+	require.NoError(t, f.proc.Flush(stopped, gameID+1), "a game without a ruleset needs nothing")
+	require.ErrorIs(t, f.proc.Flush(stopped, gameID), context.DeadlineExceeded, "nothing runs it without Run")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() { errc <- f.proc.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-errc })
+	require.NoError(t, f.proc.Flush(ctx, gameID)) // Run is past its startup drain
+	f.flaky.failPersist.Store(1)
+	id := f.snapshot(t, map[string]string{"pid_0": strconv.FormatInt(f.a, 10), "k_0": "6"}, true) // not pushed
+	require.ErrorIs(t, f.proc.Flush(ctx, gameID), snapstats.ErrNotFlushed, "a snapshot that fails to apply is reported")
+	require.False(t, f.processed(t, id))
+	require.NoError(t, f.proc.Flush(ctx, gameID))
+	require.True(t, f.processed(t, id))
+	require.Equal(t, page{K: 6, Rounds: 1}, f.page(t, f.a))
 }

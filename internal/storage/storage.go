@@ -8,6 +8,8 @@
 //	fesl.go      EA FESL entitlements and inventory (0005)
 //	sake.go      web services: SAKE storage, competition (0006)
 //	news.go      announcements and MOTDs games fetch (0008)
+//	clubs.go     games' player clubs (0011)
+//	nas.go       Nintendo Wi-Fi Connection console accounts (0012)
 //
 // PostgreSQL is the production store; Memory serves tests and quick runs.
 package storage
@@ -23,6 +25,8 @@ var (
 	ErrConflict = errors.New("storage: already in use")
 	// ErrInvalid reports fields a domain's validation rejects.
 	ErrInvalid = errors.New("storage: invalid fields")
+	// ErrStale reports a record changed since the caller read it.
+	ErrStale = errors.New("storage: changed since read")
 )
 
 // Store is every domain together; services take the narrow interface they need.
@@ -34,4 +38,6 @@ type Store interface {
 	FESL
 	Sake
 	News
+	Clubs
+	NAS
 }

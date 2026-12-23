@@ -62,35 +62,78 @@ The date becomes a sort key (`day + (month-1)×31 - 1 + year×400`).
 
 **Client** (`0x2dbe50`): a fetched EULA is used only when it starts with the
 UTF-16 byte order mark. Otherwise, or when the fetch fails, the game shows
-its built-in text (entry `0x46e`). ReOpenedSpy does not serve one (404), so
+its built-in text (entry `0x46e`). renwspy does not serve one (404), so
 the built-in text appears, as it did before the host resolved at all.
 
 ## Server
 
 `blkhwkdnps2.News` serves each game's messages from the `news` table
-(`storage.News`, migration `0008_news.sql`), read on every request, so a
-change shows at the next fetch without a restart. Black Hawk Down's paths
-read game 1135's messages, Team Sabre's game 1401's; the language is ignored.
+(`storage.News`, migrations `0008_news.sql` and `0010_news_admin.sql`), read
+on every request, so a change shows at the next fetch without a restart.
+Black Hawk Down's paths read game 1135's messages, Team Sabre's game 1401's.
 
 - The list is `<id>,<YYYY-MM-DD>,msg<id>.txt` per message, newest date first
-  (then newest ID), at most 32, with CRLF and a `#` comment line.
+  (then newest ID), at most 32, with CRLF and a `#` comment line. The server
+  writes every line ending itself; message text never enters the list.
+- Each `<lang>` gets the messages for its language when it has any, else the
+  messages for every language ([languages](#languages)).
 - `msg<id>.txt` is that game's message as UTF-16LE with a BOM, CRLF stored
   as LF; another game's ID is a 404.
-- A game with no messages gets the built-in welcome (`Welcome`), listed as
+- A language with nothing to show (no messages at all, or only other
+  languages') gets the built-in welcome (`Welcome`), listed as
   `1,<date>,msg0.txt`.
 - A storage failure answers 500 (the game shows nothing new).
 
+### Languages
+
+**Server.** Each message has a language (`locale`): `""`, the default, for
+every language, or one of the admin API's names. A `<lang>` with messages
+of its own sees only those; every other `<lang>` sees the default messages.
+Messages written by `renwspy-news` are always for every language, so
+operators who never pick a language publish one text everywhere, as before.
+
+| `<lang>` | Locale |
+| --- | --- |
+| `en`, `am` | `english` |
+| `fr` | `french` |
+| `ge` | `german` |
+| `it` | `italian` |
+| `sp` | `spanish` |
+| `ru` | `russian` |
+| `jp` | `japanese` |
+
+`am` is read as American English (**candidate**: its place in the table and
+the US discs suggest it, but which code each disc sends was not read), so
+it shares English's messages. An unknown code sees the defaults.
+
+### Admin API
+
+Both games offer `news` on the [admin API](../../admin-api.md)
+(`blkhwkdnps2.NewsModule`, served while `RENWSPY_BHD_NEWS` is on):
+
+| Descriptor | Value | From |
+| --- | --- | --- |
+| `kind`, `max_items` | `posts`, 0 | the server keeps every message |
+| `dated` | `true` | the list's date column |
+| `headline` | `null` | the list shows the start of the body, cut by width, not at a character count |
+| `body.max` | 20480 | the 0x5000 characters the game keeps |
+| `body.charset` | `latin1` | bodies are UTF-16, but which characters the font draws is a candidate; Latin-1 is the safe set |
+| `body.multiline` | `true` | LF breaks lines; a CR is refused, like any other control character |
+| `shown` | 32 | the game's 32 slots (14 visible at a time, scrolling) |
+| `locales` | `english` ... `japanese` | the table above |
+
 ### Managing messages
 
-`reopenedspy-news`, in the game service image, uses the server's database
-settings (`REOPENEDSPY_DATABASE_URL`, `PGPASSWORD`):
+The admin API above, or `renwspy-news`, in the game service image, uses the server's database
+settings (`RENWSPY_DATABASE_URL`, `PGPASSWORD`):
 
 ```
-docker compose exec game-service /reopenedspy-news list   -game blkhwkdnps2
-docker compose exec game-service /reopenedspy-news add    -game blkhwkdnps2 -game blkhwkdntsps2 \
+docker compose exec game-service /renwspy-news list   -game blkhwkdnps2
+docker compose exec game-service /renwspy-news add    -game blkhwkdnps2 -game blkhwkdntsps2 \
     -date 2026-12-20 -text $'WEEKEND EVENT\nRanked servers all weekend.'
-docker compose exec -T game-service /reopenedspy-news add -game blkhwkdnps2 -file - < event.txt
-docker compose exec game-service /reopenedspy-news remove -game blkhwkdnps2 -id 3
+docker compose exec -T game-service /renwspy-news add -game blkhwkdnps2 -file - < event.txt
+docker compose exec game-service /renwspy-news edit   -game blkhwkdnps2 -id 3 -text $'NEW TEXT\nDetails.'
+docker compose exec game-service /renwspy-news remove -game blkhwkdnps2 -id 3
 ```
 
 The same table and command hold Mortal Kombat: Armageddon's news
@@ -98,11 +141,13 @@ The same table and command hold Mortal Kombat: Armageddon's news
 
 `-game` takes catalog gamenames and may be repeated on `add` (one message per
 game). `-date` defaults to today (UTC); the first line of the text is the
-list's headline. Keep to ASCII and Latin-1 (see the retail tests).
+list's headline. `edit` replaces the date, the text or both and keeps the
+language. The command does not check the game's rules as the admin API
+does: keep to ASCII and Latin-1 (see the retail tests).
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `REOPENEDSPY_BHD_NEWS` | `true` | Serve the announcement host |
+| `RENWSPY_BHD_NEWS` | `true` | Serve the announcement host |
 
 DNS must point `www.novalogic.com` (and `novalogic.com`) at the reverse
 proxy, which forwards it like the GameSpy web hosts
@@ -115,3 +160,5 @@ proxy, which forwards it like the GameSpy web hosts
   the list headline.
 - **Candidate:** which characters the game's font draws (keep to ASCII and
   Latin-1).
+- **Candidate:** which `<lang>` each disc requests (`am` for the US discs is
+  assumed), and that a per-language list shows only to that language.

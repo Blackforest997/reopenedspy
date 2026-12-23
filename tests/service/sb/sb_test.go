@@ -3,6 +3,7 @@ package sb_test
 import (
 	"encoding/binary"
 	"io"
+	"log/slog"
 	"net"
 	"net/netip"
 	"strconv"
@@ -12,12 +13,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/catalog"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/enctypex"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/registry"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/sb"
-	"github.com/dead-game-entrepreneurs/reopenedspy/tests/support/servicetest"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/catalog"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/registry"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/sb"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/enctypex"
+	"github.com/dead-game-entrepreneurs/renwspy/tests/support/servicetest"
 )
 
 const secret = "HA6zkS" // gmtest
@@ -32,20 +33,38 @@ func (m *messages) SendClientMessage(from, to netip.AddrPort, data []byte) bool 
 	return true
 }
 
+// waiting is a WaitingCounter; tests set it under the runtime lock.
+type waiting map[int]int
+
+func (w waiting) Waiting(_, groupID int) (int, bool) {
+	n, ok := w[groupID]
+	return n, ok
+}
+
 type fixture struct {
-	rt   *service.Runtime
-	reg  *registry.Registry
-	svc  *sb.Service
-	msgs *messages
-	v1   string
-	v2   string
+	rt      *service.Runtime
+	reg     *registry.Registry
+	svc     *sb.Service
+	msgs    *messages
+	waiting waiting
+	v1      string
+	v2      string
 }
 
 func start(t *testing.T, opts sb.Options) *fixture {
 	t.Helper()
-	f := &fixture{rt: servicetest.Runtime(t, "master", nil), msgs: &messages{}}
+	return startLogged(t, opts, nil)
+}
+
+// startLogged is start with log (when set) as the runtime's logger.
+func startLogged(t *testing.T, opts sb.Options, log *slog.Logger) *fixture {
+	t.Helper()
+	f := &fixture{rt: servicetest.Runtime(t, "master", nil), msgs: &messages{}, waiting: waiting{}}
+	if log != nil {
+		f.rt.Log = log
+	}
 	f.reg = registry.New(f.rt)
-	f.svc = sb.New(f.rt, f.reg, sb.Deps{Messages: f.msgs}, opts)
+	f.svc = sb.New(f.rt, f.reg, sb.Deps{Messages: f.msgs, Waiting: f.waiting}, opts)
 	f.v1 = servicetest.ServeTCP(t, f.rt, f.svc.V1())
 	f.v2 = servicetest.ServeTCP(t, f.rt, f.svc.V2())
 	return f
@@ -203,7 +222,7 @@ func TestV2ServerList(t *testing.T) {
 	f := start(t, sb.Options{})
 	f.add(t, 1, "192.0.2.10:6500", map[string]string{"hostname": "alpha", "numplayers": "3", "natneg": "1"}, false)
 	f.add(t, 2, "192.0.2.11:7777", map[string]string{"hostname": "beta", "numplayers": "0",
-		"localip0": "198.51.100.7", "localport": "7000"}, false)
+		"localip0": lanAddr, "localport": "7000"}, false)
 	srv3 := f.add(t, 3, "192.0.2.12:6500", map[string]string{"hostname": "gamma", "numplayers": "1"}, false)
 	f.rt.Mu.Lock()
 	srv3.AllowUnsolicitedUDP = true
@@ -218,7 +237,7 @@ func TestV2ServerList(t *testing.T) {
 	require.Len(t, servers, 3)
 	assert.Equal(t, listed{flags: 64 | 4, ip: [4]byte{192, 0, 2, 10}, keys: []string{"alpha", "3"}}, servers[0])
 	assert.Equal(t, listed{flags: 64 | 16 | 2 | 32, ip: [4]byte{192, 0, 2, 11}, port: 7777,
-		extra: []byte{198, 51, 100, 7, 0x1b, 0x58}, keys: []string{"beta", "0"}}, servers[1])
+		extra: []byte{10, 0, 0, 7, 0x1b, 0x58}, keys: []string{"beta", "0"}}, servers[1])
 	// Directly reachable servers come without keys; the prober's "ip:port"
 	// ICMP address reads as 255.255.255.255, as upstream's inet_addr did.
 	assert.Equal(t, listed{flags: 1 | 8, ip: [4]byte{192, 0, 2, 12}, extra: []byte{255, 255, 255, 255}}, servers[2])
@@ -228,6 +247,42 @@ func TestV2ServerList(t *testing.T) {
 	_, _, servers = c.list(t)
 	require.Len(t, servers, 1)
 	assert.Equal(t, []string{"alpha"}, servers[0].keys)
+}
+
+// lanAddr is a synthetic LAN address (10.0.0.0/24, AGENTS.md).
+const lanAddr = "10.0.0.7"
+
+// A private address outside the LAN ranges, such as PCSX2's 192.0.2.100, is
+// listed as 0.0.0.0 unless it is the public one (docs/services/sb.md#private-addresses).
+func TestV2PrivateAddresses(t *testing.T) {
+	f := start(t, sb.Options{})
+	for i, local := range []string{lanAddr, "192.0.2.100", "192.0.2.13"} {
+		f.add(t, i+1, "192.0.2.1"+strconv.Itoa(i+1)+":6500", map[string]string{"hostname": "h", "localip0": local}, false)
+	}
+	c := dialV2(t, f.v2)
+	c.write(listRequest("gmtest", "gmtest", c.chal, "", `\hostname`, 0))
+	_, _, servers := c.list(t)
+	require.Len(t, servers, 3)
+	for i, want := range [][]byte{{10, 0, 0, 7}, {0, 0, 0, 0}, {192, 0, 2, 13}} {
+		assert.Equal(t, byte(64|2), servers[i].flags)
+		assert.Equal(t, want, servers[i].extra, "server %d", i+1)
+	}
+}
+
+// A requester behind the host's public IP gets no unusable private address,
+// so its game negotiates (and can be relayed) instead of dialling 0.0.0.0.
+func TestV2PrivateAddressSamePublicIP(t *testing.T) {
+	f := start(t, sb.Options{})
+	f.add(t, 1, "127.0.0.1:6500", map[string]string{"hostname": "pcsx2", "localip0": "192.0.2.100"}, false)
+	f.add(t, 2, "127.0.0.1:6501", map[string]string{"hostname": "lan", "localip0": lanAddr}, false)
+	c := dialV2(t, f.v2)
+	c.write(listRequest("gmtest", "gmtest", c.chal, "", `\hostname`, 0))
+	_, _, servers := c.list(t)
+	require.Len(t, servers, 2)
+	assert.Equal(t, byte(64), servers[0].flags, "no private address")
+	assert.Empty(t, servers[0].extra)
+	assert.Equal(t, byte(64|16|2), servers[1].flags, "a LAN address stays")
+	assert.Equal(t, []byte{10, 0, 0, 7}, servers[1].extra)
 }
 
 // A probed server that supports NAT negotiation is listed for it with
@@ -298,19 +353,20 @@ func TestV2PushUpdatesAndInfo(t *testing.T) {
 
 func TestV2Groups(t *testing.T) {
 	f := start(t, sb.Options{})
-	f.add(t, 1, "192.0.2.30:6500", map[string]string{"groupid": "3"}, false)
+	f.add(t, 1, "192.0.2.30:6500", map[string]string{"groupid": "3", "numplayers": "2"}, false)
+	f.add(t, 2, "192.0.2.31:6500", map[string]string{"groupid": "3", "numplayers": "5"}, false)
 	c := dialV2(t, f.v2)
-	c.write(listRequest("gmtest", "gmtest", c.chal, "", `\hostname\numservers\test`, 32))
+	c.write(listRequest("gmtest", "gmtest", c.chal, "", `\hostname\numservers\numplayers\test`, 32))
 	_, fields, groups := c.list(t)
-	assert.Equal(t, []string{"hostname", "numservers", "test"}, fields)
+	assert.Equal(t, []string{"hostname", "numservers", "numplayers", "test"}, fields)
 	require.GreaterOrEqual(t, len(groups), 4)
 	byID := map[uint32][]string{}
 	for _, g := range groups {
 		assert.Equal(t, byte(64), g.flags)
 		byID[binary.BigEndian.Uint32(g.ip[:])] = g.keys
 	}
-	assert.Equal(t, []string{"Experts", "1", "2"}, byID[3])
-	assert.Equal(t, []string{"Newbies", "0", "1"}, byID[2])
+	assert.Equal(t, []string{"Experts", "2", "7", "2"}, byID[3], "numplayers sums the group's servers")
+	assert.Equal(t, []string{"Newbies", "0", "0", "1"}, byID[2])
 	// Groups come in the byte order of "gamename:groupid:".
 	assert.Equal(t, uint32(1369), binary.BigEndian.Uint32(groups[0].ip[:]))
 }

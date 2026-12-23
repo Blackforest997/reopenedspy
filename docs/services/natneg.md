@@ -1,6 +1,6 @@
 # NAT negotiation
 
-Package `internal/service/natneg`, wire format `internal/protocol/natneg`.
+Package `internal/service/natneg`, wire format `pkg/protocol/natneg`.
 Runtime `natneg` (shared with the [relay](relay.md)). No persistent storage.
 
 ## Role
@@ -12,7 +12,7 @@ UDP path between them. Both clients send INIT packets carrying the same
 server sends each a CONNECT naming where to reach the other. The clients
 then exchange CONNECT_PING packets with that endpoint and report the result.
 
-ReOpenedSpy merges upstream's two programs: the C++ `natneg` UDP front end and
+renwspy merges upstream's two programs: the C++ `natneg` UDP front end and
 the Go `natneg-helper` that held the sessions, decided the NAT type and sent
 CONNECTs over RabbitMQ. It adds the [relay](relay.md): by default the CONNECT
 names a relay endpoint, so a pair connects whatever their NATs are.
@@ -122,6 +122,19 @@ probe's source. Upstream quirks kept:
 - An ERT_ACK is attributed by source IP only (client 0 first when both share
   an IP), and one arriving on a main socket counts as the port probe.
 - With `SkipERT` no probe is sent and nothing waits for one.
+- A pair on one public address with unusable private addresses
+  ([one public address](#one-public-address)) waits for no probe either.
+- Probing ends `ERTWindow` (3 s) after a client's first probe (restarted
+  when probes move to a newly seen game socket), whatever the resend count, so CONNECT goes out within about 4 s of INIT. Upstream's
+  three 2 s resends meant about 8 s for any client whose NAT drops the
+  probes (port-restricted routers, most homes).
+
+**SvR 2006 client.** The game abandons natneg 8 s after its INIT and closes
+its sockets. **Observed** on 2026-12-14 in a PCSX2 log: INIT at 3244.12 s,
+`[gssMatchSync:1394][ERR:-10004]TIMEOUT[480]` (480 frames) at 3252.12 s,
+sockets closed at 3252.27 s, and the server's CONNECT, sent 8.08 s after the
+INIT, rejected with port unreachable. A pair whose probes were answered got
+CONNECT 3.3 s after INIT and played.
 
 ### NAT type
 
@@ -168,7 +181,8 @@ session first sends CONNECTs; the session's `signal` is logged.
 | Signal | Failure evidence | Status |
 | --- | --- | --- |
 | `report-failure` | A REPORT with result 3 for a cookie that got direct endpoints in the last 10 min | Candidate. The REPORT layout is read from upstream `structs.h`, but upstream only logs the result and never says what it means. Value 3 is `nr_pingtimeout` if the SDK sends its `NegotiateResult` enum (success 0); if it sends 1/0 for success/failure, 3 never occurs and the signal never fires. No false positive under either reading |
-| `retry` | The same pair negotiates again within 10 min of an earlier handoff, unless a game report proved it connected (below) | Candidate: a failed join is typically retried by the player. A game that negotiates twice by design gets its second negotiation relayed, which costs bandwidth but still connects |
+| `retry` | The same pair negotiates again within 10 min of an earlier handoff, unless a game report or a QR join proved it connected, or one client is open (below) | Candidate: a failed join is typically retried by the player. A game that negotiates for every match (Spy vs Spy, below) and proves nothing gets its rematches relayed, which costs bandwidth but still connects |
+| `unusable-private` | Both clients are behind one public address and their private addresses are not distinct LAN addresses (either outside 10/8, 172.16/12, 192.168/16, or both the same), so exchanging them cannot connect ([one public address](#one-public-address)) | Observed 2026-12-14: two WWE SmackDown! vs. Raw 2006 consoles in PCSX2's Sockets mode behind one router both report 192.0.2.100 and dropped every match |
 | `symmetric-nat` | Direct predicted to fail: both clients map each destination to a new port, or one does and the other's filtering is port-restricted or unknown (below) | Mapping: upstream's symmetric verdict, or (candidate) NN1/NN2/NN3 INITs from one client reaching two different server sockets from different source ports; needs natneg1/2 on different addresses. Prediction: candidate, from the client behavior below |
 
 **Prediction.** A client whose NAT maps each destination to a new port
@@ -179,10 +193,21 @@ source:
 
 | Filtering | Evidence |
 | --- | --- |
-| open | No NAT, or the IP+port probe got through, or the IP probe did and the probed mapping never sent to its socket |
+| open | The IP+port probe got through, or the IP probe did and the probed mapping never sent to its socket. Upstream's `none` verdict alone is not enough: it may rest on answers from another port |
 | address | Only the port probe (the main address, another port) got through |
-| port | ERT finished with a port probe configured and none got through |
+| port | ERT finished with a port probe configured, the probes went to the current target, and none got through |
 | unknown | Otherwise (probes not configured or still pending) |
+
+A probe's answer counts for the endpoint the probe was sent to, the current
+ERT target. The ERT_ACK's source says nothing about it: the SDK answers from
+its negotiation socket whichever socket the probe reached (**observed** on
+2026-12-13 in production: Spy vs Spy and MotoGP 4 acked probes sent to the
+game socket from their NN1 port; `TestERTAckFromTheNegotiationSocket`). If the
+game-socket INIT arrives after the probes went to the NN1 source, the old
+answers do not count. Probes are resent to the game socket until it answers
+or the resends run out. For half a resend interval after that switch an ack
+is ignored, since it may answer an NN1 probe (`TestDelayedERTAckKeepsItsEndpoint`,
+`TestGameSocketReprobedAfterLateInit`).
 
 Direct is predicted to work unless a symmetric client faces a peer whose
 filtering is `port` or `unknown`, or both are symmetric. It relies on the
@@ -194,13 +219,23 @@ fallback. For a game that does not use its game socket (`use_game_port` 0),
 the ERT goes to the socket that also sent NN2 to the second address, which
 is the IP probe's socket in production. That probe then comes from an
 endpoint the mapping contacted, so its reply is not counted
-(`TestAdaptiveSharedIPProbe`). With `REOPENEDSPY_NATNEG_SKIP_ERT` filtering
+(`TestAdaptiveSharedIPProbe`). With `RENWSPY_NATNEG_SKIP_ERT` filtering
 stays `unknown`.
+
+### One public address
 
 Two clients behind **one public address** are sent each other's private
 addresses, which their public filtering says nothing about, so the old rule
 holds for them: either one symmetric means relay. Two consoles on one LAN
-behind a NAT that is not symmetric still go direct.
+behind a NAT that is not symmetric still go direct, unless their private
+addresses are unusable (`unusable-private`): emulators in PCSX2's Sockets
+mode all report 192.0.2.100, which is no LAN address and the same for both.
+Such a pair is relayed, as Black Hawk Down's two-emulator LAN test was with
+the relay forced, and gets its CONNECT as soon as both clients' INITs are in:
+its route needs no ERT. **Observed** on 2026-12-14: two SvR 2006 consoles
+got a relayed CONNECT 8 s after their INITs, once three unanswered ERT rounds
+ended, after the game had given up ([ERT](#ert-external-reachability-test)). The game must negotiate in the first place; see
+[server browsing private addresses](sb.md#private-addresses) for SvR 2006.
 
 **Black Hawk Down (PS2) client** (online overlay `MISC/ONLINE.ASR`, natneg
 code `0x284c8`-`0x295f8`, read from client code):
@@ -216,7 +251,41 @@ code `0x284c8`-`0x295f8`, read from client code):
 - No REPORT is sent, so `report-failure` never fires for it; `retry` and the
   prediction are its signals.
 
-**Success signal.** A game report proves a direct introduction worked:
+**Open client.** A `retry` is dropped when one client's filtering is `open`
+and its mapping is not symmetric. **Candidate** (reasoned, not seen on a
+retail pair): its NAT admits any sender on the port natneg saw, so the
+peer's pings reach it and the answers return to the peer's mapping. Only
+the second-address probes can show `open`, so this needs
+`RENWSPY_NATNEG_SECOND_IP` (`TestAdaptiveOpenClientNotRetried`). The
+probes must have reached the endpoint CONNECT gives the peer: a game-socket
+INIT with `use_game_port` 0 is probed but not advertised, so it keeps the
+`retry` (`TestDirectWorksNeedsTheAdvertisedEndpoint`,
+`TestAdaptiveUnadvertisedGameSocketRetried`). A `report-failure`
+still relays.
+
+**Success signals.** A game report or a QR join proves a direct introduction
+worked. Both have the same effect, below.
+
+**QR join.** The host's listed server gains a player (its QR player rows or
+`numplayers` rise) within 30 s (`JoinWindow`) of the host's direct
+introduction for the same game (`PlayerJoined`, fed by the master's
+registry). For QR v1 servers `numplayers` is the count, since v1 merges
+player rows and never drops one. A server's count is forgotten 10 min after
+its last heartbeat. It needs no stats support. **Candidate:** other games
+that list their matches through QR prove direct joins the same way; only
+Spy vs Spy is observed.
+- **Observed** on 2026-12-13 in production logs: Spy vs Spy (PS2,
+  `spyvsspyps2`; disc and build not recorded) registers a server and
+  negotiates for every match. Two players played about 20 matches in an
+  hour. The host's heartbeat went from 1 to 2 players within a second of
+  each direct CONNECT, so the joins worked. Relayed joins showed the same
+  rise within a second of their CONNECT (16:50:08 and 16:52:09). Every
+  rematch within 10 min was nevertheless relayed as a `retry`, because the
+  game sends no gstats report.
+- **Risk:** a player joining through the relay or another path within the
+  window also counts. The window keeps that rare.
+
+**Game report.**
 - **What counts:** a completed gstats snapshot from one of the pair's
   addresses, for the same game, within 10 min of that pair's direct
   introduction (`MatchReported`, fed by gstats). Games with stats rules
@@ -225,7 +294,7 @@ code `0x284c8`-`0x295f8`, read from client code):
   Mortal Kombat: Deception sent one right after sign-in (client: built from
   the signed-in account, `0x40a090`). That it sends one at every sign-in is
   a **candidate**.
-- **Effect:** the pair is marked connected for 10 min. Its next
+- **Effect** (either signal): the pair is marked connected for 10 min. Its next
   negotiations are direct, with no `retry` or `symmetric-nat` relay, and an
   earlier failure report is cleared.
 - **Why:** players who desync re-match within minutes, and a desync is not
@@ -238,12 +307,15 @@ code `0x284c8`-`0x295f8`, read from client code):
   or failure report (`AdaptiveMemory`).
 
 Tests: a working-direct and a blocked-direct case
-(`TestAdaptiveRelaysARetry`, `TestAdaptiveRelaysSymmetricMapping`), and a
-reported game keeping a pair direct (`TestAdaptiveDesyncStaysDirect`).
+(`TestAdaptiveRelaysARetry`, `TestAdaptiveRelaysSymmetricMapping`), a
+reported game or a QR join keeping a pair direct
+(`TestAdaptiveDesyncStaysDirect`, `TestAdaptivePlayerJoinedStaysDirect`,
+`TestPlayerJoinsOnlyOnRise`), and an open client
+(`TestAdaptiveOpenClientNotRetried`).
 
 **Observed** on 2026-12-11, Black Hawk Down (PS2, `SLUS_211.24`) in two
 PCSX2 instances (Sockets network mode) on one LAN, against a local
-ReOpenedSpy with a second address and `adaptive` mode: both clients'
+renwspy with a second address and `adaptive` mode: both clients'
 filtering read `address`, neither mapping symmetric, so no signal fired and
 the pair joined over `route: direct`. The same game also joined through
 relay endpoints in `relay` mode ([relay](relay.md)). No symmetric NAT,
@@ -270,9 +342,11 @@ retail game.
 | `Mode` | `relay` | `relay`, `adaptive` or `direct` |
 | `DeadbeatTimeout` | 10 s | Partner wait before deadbeat |
 | `RetryInterval` | 2 s | ERT and CONNECT resend spacing |
+| `ERTWindow` | 3 s | Probing ends this long after a client's first probe ([ERT](#ert-external-reachability-test)) |
 | `TickInterval` | 1 s | `Run` period |
 | `MaxSessions` | 4096 | Sessions in progress |
 | `AdaptiveMemory` | 10 min | Adaptive signal memory |
+| `JoinWindow` | 30 s | How soon after a direct introduction a QR join proves it |
 
 The `natneg connect` info line carries each client's `nat_type` (upstream's
 verdict), `symmetric_mapping` and `filtering`, which explain the route.
@@ -282,6 +356,7 @@ verdict), `symmetric_mapping` and `filtering`, which explain the route.
 - **Info:** `natneg connectivity` (startup: mode, probes), `natneg client`
   (a client's first INIT: ip, port, cookie, index, game, version, private
   address), `natneg connect` (per client: target, route, signal, NAT type),
+  `natneg pair connected` (proof: `game-report` or `player-joined`),
   `natneg deadbeat`, `natneg session ended` (reason: `acknowledged`,
   `partner-missing`, `incomplete`, `connect-retries`, `relay-capacity`),
   `natneg natify`, `natneg report` (result, NAT type, mapping, game).
@@ -325,7 +400,7 @@ Intentional differences:
   relayed too (carrier-grade NAT).
 - **PREINIT is answered.** Upstream's front end never dispatches PREINIT
   (its `handle_preinit_packet` exists but is not called, and a helper
-  `preinit_ack` would carry uninitialized bytes). ReOpenedSpy answers READY, as
+  `preinit_ack` would carry uninitialized bytes). renwspy answers READY, as
   both of upstream's unused handlers intend.
 - **Malformed input.** Packets shorter than their body are dropped (upstream
   handled them with zeroed or stale fields); non-IPv4 senders are dropped;
@@ -333,16 +408,22 @@ Intentional differences:
   helper).
 - **Session end.** Upstream deleted a session only when both clients used up
   their CONNECT resends, so one ack and one silent client kept it forever;
-  ReOpenedSpy ends it when each client has acked or used up its resends.
+  renwspy ends it when each client has acked or used up its resends.
 - **Timing.** The tick runs every second. Upstream's main loop and `Tick`
   both read the ticker, so its effective tick was 2 s; resends and timeouts
   fire up to a second earlier here.
 - **Session limit** of 4096 (upstream unbounded).
+- **ERT window.** Probing ends 3 s after the first probe; upstream resent up
+  to three times 2 s apart, which outlasted SvR 2006's 8 s limit
+  ([ERT](#ert-external-reachability-test)).
 - **SKIP_ERT.** Upstream's compose sets `SKIP_ERTL`, which the helper does
   not read, so upstream's deployment did run ERT (port probe only).
 
 ## Retail tests
 
+- **Candidate:** SvR 2006 pairs behind port-restricted routers connect
+  with CONNECT about 4 s after INIT ([ERT](#ert-external-reachability-test)),
+  and two consoles behind one router are relayed into a match.
 - A retail client accepts an INIT_ACK whose client index is 0 when it sent 1
   (upstream behavior, unverified against a client).
 - Clients accept a CONNECT that names a relay endpoint and exchange
@@ -363,6 +444,14 @@ Intentional differences:
 - **Candidate:** Mortal Kombat: Deception's match reports, finished or
   not, mark its pair connected, and its sign-in profile snapshots do not
   ([mkdeceptionps2](../games/mkdeceptionps2/README.md#relay)).
+- **Candidate:** a host's QR player count rises only once the joiner
+  connected, not when it is merely invited. Spy vs Spy's rise came within a
+  second of the CONNECT on direct and relayed joins (observed 2026-12-13,
+  build not recorded), but no failed direct join has been seen to compare.
+- **Candidate:** other games that list matches through QR also raise the
+  host's player count when a joiner connects.
+- **Candidate:** an `open` client with a stable mapping connects directly to
+  any peer, so its rematches need no relay.
 - **Candidate:** the filtering classification (`open`, `address`, `port`,
   `unknown`) on real NATs, including the `use_game_port` 0 case where the IP
   probe reply is not counted. `address` was observed in PCSX2's Sockets mode.

@@ -13,7 +13,7 @@ Packages `internal/service/web` (mux) and `internal/service/web/<name>`:
 
 GameSpy titles reach these services over plain HTTP on port 80 by host name.
 OpenSpy ran each as its own process (Python under uWSGI, Node, C#) behind
-nginx. ReOpenedSpy serves all of them from one `http.Handler` (`web.Mux`) on a
+nginx. renwspy serves all of them from one `http.Handler` (`web.Mux`) on a
 loopback listener; a reverse proxy on port 80 forwards every GameSpy host to
 it unchanged and the mux routes by `Host` and path.
 
@@ -27,6 +27,9 @@ it unchanged and the mux routes by `Host` and path.
 | GameSpy Arcade | `gsa` | MOTD, version check, software catalog, portraits, user files, chat clubs (gsa-motd-web) |
 | BF2142 stella | `games/bf2142/stats` | Stats site (`*.aspx`) and news XML |
 | Black Hawk Down news | `games/blkhwkdnps2` | ANNOUNCEMENTS list and messages (text) |
+| SvR 2006 rankings | `games/smackdn2ps2` | Rankings boards (text) |
+| Midnight Club 3 | `games/mclub3ps2` | Leaderboards and clubs (text) |
+| Sniper Elite | `games/sniperelpc` | Overall and mission leaderboards (text) |
 | Mortal Kombat sites | `games/kombat` (Armageddon `games/mkarmps2`, Deception `games/mkdeceptionps2`) | Server info, player stats, rankings and news (XML and text) |
 
 ## Host names and routes
@@ -42,15 +45,29 @@ comments in gsa-motd-web `index.js`). A `*.` pattern matches any subdomain
 | `*.d2g.pubsvs.gamespy.com` | all (`/commerce/1.0/...`) | `commerce` |
 | `*.comp.pubsvs.gamespy.com` | all (`/ATLAS/...`) | `competition` |
 | `*.sake.gamespy.com` | `/SakeFileServer/upload.aspx`, `/SakeFileServer/download.aspx`, any other path for SOAP (`/SakeStorageServer/StorageServer.asmx`) | `sake` |
-| `motd.gamespy.com`, `*.motd.gamespy.com`, `gamespyarcade.com`, `www.gamespyarcade.com`, `www.gamespyid.com`, `webservices.gamespyid.com` | `/thug/`, `/thug2/`, `/thps7ps2/web/thaw_`, `/thugpc/`, `/thug2pc/`, `/thawpc/web/thaw_`, and the Mortal Kombat folders whose site is off (`/mkarmps2/`, `/mkarmpalps2/` with `REOPENEDSPY_MKA_STATS=false`; `/mkdeceptionps2/`, `/mkdeceppalps2/` with `REOPENEDSPY_MKD_STATS=false`) | `gamestats` |
-| `gamestats.gamespy.com`, `*.gamestats.gamespy.com` | the same prefixes, `/blkhwkdnps2/bhd_score2.asp`, `/blkhwkdntsps2/bhdts_score2.asp` (on the MOTD hosts too) | `gamestats` |
+| `motd.gamespy.com`, `*.motd.gamespy.com`, `gamespyarcade.com`, `www.gamespyarcade.com`, `www.gamespyid.com`, `webservices.gamespyid.com` | `/thug/`, `/thug2/`, `/thps7ps2/web/thaw_`, `/thugpc/`, `/thug2pc/`, `/thawpc/web/thaw_`, and the Mortal Kombat folders whose site is off (`/mkarmps2/`, `/mkarmpalps2/` with `RENWSPY_MKA_STATS=false`; `/mkdeceptionps2/`, `/mkdeceppalps2/` with `RENWSPY_MKD_STATS=false`) | `gamestats` |
+| `gamestats.gamespy.com`, `*.gamestats.gamespy.com` | the same prefixes, `/blkhwkdnps2/bhd_score2.asp`, `/blkhwkdntsps2/bhdts_score2.asp`, `/smackdn2ps2/web/TR_201.asp`, `TR_202.asp` and `TR_203.asp` ([smackdn2ps2](../games/smackdn2ps2/README.md#rankings)), `/mclub3ps2/customgamequery.asp` and `clanquery.asp` ([mclub3ps2](../games/mclub3ps2/README.md)), `/sniperelpc/score.asp` and `mission.asp` ([sniperelpc](../games/sniperelpc/README.md)) (on the MOTD hosts too) | `gamestats` |
 | `gamestats.gamespy.com`, `*.gamestats.gamespy.com` | `/mkarmps2/`, `/mkarmpalps2/` | Mortal Kombat: Armageddon's site ([mkarmps2](../games/mkarmps2/README.md#stats-site)), through `Handlers.Extra` |
 | `gamestats.gamespy.com`, `*.gamestats.gamespy.com` | `/mkdeceptionps2/`, `/mkdeceppalps2/` | Mortal Kombat: Deception's site ([mkdeceptionps2](../games/mkdeceptionps2/README.md#stats-site)), through `Handlers.Extra` |
+| MOTD hosts | `/motd.dat`, `/testmotd.dat` | Tony Hawk's Underground 2's message of the day ([thps6pc](../games/thps6pc/README.md)), a game route added through `Handlers.Extra` |
 | MOTD hosts | everything else (`/motd/`, `/software/`, `/users/`, `/aunit1.asp`, `/bundle.asp`, `/`) | `gsa` |
 | `stella.prod.gamespy.com` | all | BF2142 stella |
+| `conntest.nintendowifi.net` | all (GET, HEAD) | Nintendo Wi-Fi Connection test ([nas](nas.md#connection-test)) |
 | `www.novalogic.com`, `novalogic.com` | `/rebellion/...` | Black Hawk Down news ([announcements](../games/blkhwkdnps2/announcements.md)), a game route added through `Handlers.Extra` |
 
 Anything else answers 404. DNS for these names must point at the proxy.
+
+### Domain aliases
+
+renwspy-client and executables patched for renwspy put `renwspy.com` in
+place of `gamespy.com` in every URL (the name has the same length), so their
+`Host` header is, for example, `motd.renwspy.com`. The mux routes a host
+under an alias domain as the same name under its target:
+`RENWSPY_WEB_DOMAIN_ALIASES` (default `renwspy.com=gamespy.com`, `off` for
+none) takes comma-separated `from=to` pairs. The bare alias domain routes
+as the bare target (`renwspy.com` as `gamespy.com`, which has no route). The
+reverse proxy must forward the alias names too
+([web-nginx.conf](web-nginx.conf)). Handlers see the original `Host`.
 [web-nginx.conf](web-nginx.conf) is a sample server block. The client
 address is the peer's, or `X-Real-IP` / the last `X-Forwarded-For` entry
 when the peer is a loopback proxy (`web.ClientIP`).
@@ -214,10 +231,16 @@ this for Saints Row 2 (game 2110: table `user_file_storage`, `filename` =
 Per Tony Hawk's site (`gamestats.UpstreamTHPS`: prefix, game ID, ratings
 limit 20): `hs_at.txt`, `bc_at.txt` (`high_scores_alltime`,
 `best_combos_alltime`), `hs_mo.txt`, `bc_mo.txt` (`*_recent`, preceded by
-the document's date as `M/D/YYYY` with a zero-based month) print
-`Level:<name>` and `score:rating:nick` lines from the game's leaderboard
+the document's date as `M/D/YYYY` with a zero-based month, or today's
+date before there is a document, since THUG reads that line unchecked:
+[thps5pc](../games/thps5pc/README.md#stats-files)) print
+`Level:<key>` and `score:rating:nick` lines from the game's leaderboard
 document (base key ""); `ratings.txt` prints `highscore:rating:last_name` of
-the game's best-rated player pages. Missing values print as JavaScript did
+the game's best-rated player pages. For THUG and THUG 2 on PC (`thugpc/`,
+`thug2pc/`), the [stats processor](snapstats.md) writes both from their
+snapshots, keyed by level checksum
+([THUG stats](../games/thps5pc/README.md#leaderboards)); the other Tony
+Hawk's sites have no processor yet. Missing values print as JavaScript did
 (`undefined`). Per Mortal Kombat prefix (`UpstreamMK`, all game 986 upstream):
 `GetHOFStats.asp` / `GetOnlineStats.asp` write `HOFStats` / `OnlineStats`
 (`tagName`, `rootAttributes`, `pages` with `columns`, `sorts`, `entries`) as
@@ -227,7 +250,7 @@ age limits 13; `GetPlayerStats.asp` upstream's fixed stub player;
 code fills these documents; operators or another processor must. Armageddon
 and Deception cannot use these stubs (the stub player's ID never matches,
 and the news index needs `articles="10"`), so their folders are their own
-sites unless `REOPENEDSPY_MKA_STATS=false` or `REOPENEDSPY_MKD_STATS=false`.
+sites unless `RENWSPY_MKA_STATS=false` or `RENWSPY_MKD_STATS=false`.
 
 `Options.Pages` adds games' own pages by exact path; the web wiring adds
 Black Hawk Down's two leaderboards there

@@ -1,6 +1,6 @@
-# Working on ReOpenedSpy
+# Working on renwspy
 
-ReOpenedSpy revives GameSpy's online services for unmodified game clients. It is a
+renwspy revives GameSpy's online services for unmodified game clients. It is a
 Go port of [OpenSpy](https://github.com/openspy) (openspy-core, its web
 backend and helper services), laid out like the operator's other revival
 servers (Tubisoft, Sol): one process, shared services, small per-game hooks.
@@ -16,14 +16,15 @@ then the [service page](docs/services/README.md), and
 
 | Path | Owns |
 | --- | --- |
-| `cmd/reopenedspy` | Process entry point |
-| `internal/app` | `REOPENEDSPY_*` configuration, connection admission, JSON logging |
+| `cmd/renwspy` | Process entry point |
+| `internal/app` | `RENWSPY_*` configuration, connection admission, JSON logging |
 | `internal/catalog` | The embedded game catalog (`games.tsv`, `groups.tsv`) |
 | `internal/server` | Runtimes for the enabled services, listeners, health and stats |
+| `internal/admin` | The admin API on the health listener: token, actor, routing, logging; features come from game modules (`internal/admin/news`) |
 | `internal/service` | Framework: `Runtime` and `Runtime.Mu`, `Session`, `Protocol`, UDP serving, the bounded outbox |
 | `internal/service/<name>` | One service's behavior and its options or hooks |
 | `internal/games/<slug>` | A game that needs its own code (FESL titles, UT master clients, stats sites) |
-| `internal/protocol/<name>` | Wire formats and GameSpy crypto (`kv`, `enctypex`, `gsmsalg`, `peerchat`, ...) |
+| `pkg/protocol/<name>` | Wire formats and GameSpy crypto (`kv`, `enctypex`, `gsmsalg`, `peerchat`, ...); public, so clients such as the Arcade client import it |
 | `internal/storage` | Store interfaces per domain, PostgreSQL and memory stores, embedded migrations |
 | `tests/` | Public-API suites mirroring the source path; harnesses in `tests/support` |
 | `tools/` | Catalog conversion and the publication audit |
@@ -35,6 +36,8 @@ Rules for placing code:
   shared service never checks a gamename: add an option or a hook instead.
 - **Dependencies.** Services depend on each other and on storage through
   small consumer-side interfaces declared in the consuming package.
+- **Public wire packages.** `pkg/protocol` is imported by other modules, so
+  it never imports `internal/` and holds no server state, storage or logging.
 - **Locking.** A runtime's state is guarded by `Runtime.Mu`, released only
   around storage calls (`Session.Storage`, `Session.Unlocked`) and socket
   writes. Handlers re-check what they depend on after a storage call.
@@ -75,7 +78,8 @@ CD keys, cipher material and tickets never are. One `info` line per
 meaningful event; packet flows at `debug`.
 
 Docs, tests and fixtures use only documentation addresses (192.0.2.0/24,
-198.51.100.0/24, 203.0.113.0/24) and loopback; the audit rejects other IPv4
+198.51.100.0/24, 203.0.113.0/24) and loopback, plus 10.0.0.0/24 as synthetic
+LAN addresses where code treats LAN ranges specially; the audit rejects other IPv4
 addresses, email addresses, home-directory paths and key material. Never
 commit `.env` files, credentials, private keys, database dumps, captures,
 logs or game files.

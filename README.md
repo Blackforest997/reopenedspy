@@ -1,30 +1,39 @@
-# ReOpenedSpy
+# renwspy
+
+<p align="center">
+  <img src="assets/png/logo-horizontal-1200.png" alt="renwspy" width="600">
+</p>
 
 A revival of GameSpy's online services, so unmodified games can find
-servers, sign in, chat and play online again. The name says what it is:
+servers, sign in, chat and play online again. It is
 [OpenSpy](https://github.com/openspy), the long-running GameSpy replacement,
-reopened as a Go server laid out like the operator's other revivals.
+ported to Go and laid out like the operator's other revivals. The public
+server is at `renwspy.com`. Until December 2026 the project was called
+ReOpenedSpy ([moving a host to the new name](docs/deployment.md#renaming-from-reopenedspy)).
 
 One server runs every supported game. Players create one account and use it
 in all of them. Each game gets the GameSpy features it shipped with: server
 lists and reporting, NAT negotiation, accounts and buddy lists, persistent
 storage and stats, CD key checks, lobby chat and the HTTP web services.
-ReOpenedSpy also runs what OpenSpy added around GameSpy: EA's FESL for
-Battlefield 2142 and the Unreal Tournament 2003/2004 master server.
+renwspy also runs what OpenSpy added around GameSpy: EA's FESL for
+Battlefield 2142 and the Unreal Tournament 2003/2004 master server. For DS
+games it runs Nintendo Wi-Fi Connection's sign-in (the connection test and
+NAS) in front of GameSpy ([nas](docs/services/nas.md)).
 
 ## How it works
 
 GameSpy was a set of cooperating services on well-known ports that every game
-shares, each game naming itself with its gamename. ReOpenedSpy keeps that
+shares, each game naming itself with its gamename. renwspy keeps that
 shape: QR and server browsing (the master server), NAT negotiation, GP
-(presence) and search, gstats, CD key, peerchat, FESL, the UT master and the
-web services. Games are data in an embedded catalog, so most need no code:
+(presence) and search, gstats, CD key, peerchat, FESL, NAS, the UT master and
+the web services. Games are data in an embedded catalog, so most need no code:
 only games with their own listeners or quirks have a package.
 
 - [Architecture](docs/architecture.md): runtimes, services, storage, adding a game
 - [Service reference](docs/services/README.md): what each service does and which messages it owns
 - [Ports and packet identification](docs/ports.md), [DNS](docs/dns.md), [configuration](docs/configuration.md)
 - [Logging](docs/logging.md)
+- [Stats API](docs/stats-api.md) and [admin API](docs/admin-api.md) (news editing for Revival Hub) on the loopback health listener
 - [What was ported from OpenSpy](docs/upstream.md), and what [still needs a retail test](docs/retail-tests.md)
 
 ## Supported games
@@ -43,6 +52,9 @@ Games with their own code:
 
 [Adding a game](docs/architecture.md#adding-a-game) is usually one catalog row.
 
+Patches and launchers that point a game at renwspy can use the logos and
+"powered by" badges in [assets](assets/README.md).
+
 ## Running a server
 
 Requires Docker with Compose on a Linux host.
@@ -50,14 +62,14 @@ Requires Docker with Compose on a Linux host.
 ```sh
 cp .env.example .env
 chmod 600 .env
-# Set REOPENEDSPY_ADVERTISE_IP (the IPv4 players reach) and POSTGRES_PASSWORD.
+# Set RENWSPY_ADVERTISE_IP (the IPv4 players reach) and POSTGRES_PASSWORD.
 docker compose up -d --build
 curl --noproxy '*' 'http://127.0.0.1:18120/healthz'
 ```
 
 Compose starts PostgreSQL and the game service. The game service uses host
 networking so it sees players' real addresses; on a host with several IPv4
-addresses, set `REOPENEDSPY_BIND_IP` to the one ReOpenedSpy should use.
+addresses, set `RENWSPY_BIND_IP` to the one renwspy should use.
 [Deployment](docs/deployment.md) covers configuration, keys, backups,
 upgrades and [importing OpenSpy's database](docs/import.md).
 
@@ -87,6 +99,7 @@ port 80: add [docs/services/web-nginx.conf](docs/services/web-nginx.conf) to it.
 | Peerchat | 6667 | |
 | UT master | 28902 | |
 | FESL (BF2142, when enabled) | 18300 | |
+| NAS (DS sign-in, when enabled) | 443 | |
 
 Plus TCP 80 on your web server for the web services. PostgreSQL and the
 health and web listeners stay on loopback. [Ports](docs/ports.md) has the
@@ -96,22 +109,22 @@ settings that move each one.
 
 NAT negotiation introduces players to each other directly, as OpenSpy did.
 A relay for players behind carrier-grade NAT is built in but off
-(`REOPENEDSPY_RELAY_MODE=direct`) until a game is confirmed to work through
+(`RENWSPY_RELAY_MODE=direct`) until a game is confirmed to work through
 it; see the [relay service](docs/services/relay.md).
 
 ## Accounts, data and logs
 
 Accounts, buddy lists, persistent game data, CD keys, chat settings and web
-service records live in PostgreSQL (the `reopenedspy-postgres` volume). GameSpy's
+service records live in PostgreSQL (the `renwspy-postgres` volume). GameSpy's
 login proof is computed from the MD5 of the password, and some games' stats
-sign-in from the password itself, so ReOpenedSpy stores that unsalted hash and
+sign-in from the password itself, so renwspy stores that unsalted hash and
 the password encrypted with a server key; players should use a password unique
 to these games.
 Back up with `pg_dump` ([details](docs/deployment.md#backup-and-restore)).
 
 Logs contain client IP addresses and account names, so keep them as private as
 the database; passwords, hashes, e-mail addresses, message text, CD keys, keys
-and tickets are never logged. `REOPENEDSPY_LOG_LEVEL=debug` adds packet flows.
+and tickets are never logged. `RENWSPY_LOG_LEVEL=debug` adds packet flows.
 
 ## Development
 
@@ -143,5 +156,6 @@ No game assets, captures, credentials or deployment secrets are distributed.
 
 ## License
 
-Original project code is licensed under **GPLv3**. Ported code and the Go
-modules shipped in the image keep their [third-party notices](THIRD_PARTY_NOTICES.md).
+renwspy is licensed under **GPLv3**, including the code ported from OpenSpy,
+with its maintainer's permission. The Go modules shipped in the image keep
+their own licenses; see the [third-party notices](THIRD_PARTY_NOTICES.md).

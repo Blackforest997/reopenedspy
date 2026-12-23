@@ -1,5 +1,5 @@
 // Package server runs the process: the service runtimes enabled by
-// REOPENEDSPY_SERVICES, their listeners, and the loopback HTTP listener (health and
+// RENWSPY_SERVICES, their listeners, and the loopback HTTP listener (health and
 // stats). It binds every listener before serving any of them.
 package server
 
@@ -15,15 +15,16 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/app"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/catalog"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/stats"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/storage"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/admin"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/app"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/catalog"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/stats"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/storage"
 )
 
 // StatsService is this service's name in the stats document.
-const StatsService = "reopenedspy"
+const StatsService = "renwspy"
 
 // Options are the process-wide dependencies.
 type Options struct {
@@ -114,6 +115,10 @@ type process struct {
 	tasks     []task
 	closers   []func()
 	reporters []reporter
+	// admin holds the features game modules registered; adminToken is ""
+	// when the admin API is off.
+	admin      *admin.Registry
+	adminToken string
 }
 
 func (p *process) listenTCP(log *slog.Logger, name string, addr netip.Addr, port int) (net.Listener, error) {
@@ -159,7 +164,8 @@ func (p *process) newRuntime(name string) *service.Runtime {
 // Run binds every listener, then serves until ctx ends or a service fails.
 func Run(ctx context.Context, o Options) error {
 	policy := app.NewAccessPolicy(o.Config.AllowedCIDRs, o.Config.Limits)
-	p := &process{o: o, policy: policy, access: accessAdapter{policy, &refusals{last: map[string]time.Time{}}}}
+	p := &process{o: o, policy: policy, access: accessAdapter{policy, &refusals{last: map[string]time.Time{}}},
+		admin: admin.NewRegistry(o.Catalog)}
 	defer func() {
 		for i := len(p.closers) - 1; i >= 0; i-- {
 			p.closers[i]()
@@ -199,8 +205,8 @@ func Run(ctx context.Context, o Options) error {
 	return ctx.Err()
 }
 
-// health serves GET /healthz for the container healthcheck and
-// GET /api/v1/stats (docs/stats-api.md), on loopback by default.
+// health serves GET /healthz for the container healthcheck, GET /api/v1/stats
+// (docs/stats-api.md) and the admin API (docs/admin-api.md), on loopback by default.
 func (p *process) health() error {
 	cfg := p.o.Config
 	ln, err := p.listenTCP(p.o.Log, "health", cfg.HTTPBind, cfg.HTTPPort)
@@ -213,6 +219,9 @@ func (p *process) health() error {
 		w.Write([]byte("ok"))
 	})
 	mux.HandleFunc("GET /api/v1/stats", p.stats)
+	api := admin.NewHandler(p.adminToken, StatsService, p.admin, p.o.Log.With("runtime", "admin"))
+	mux.Handle(admin.Base, api)
+	mux.Handle(admin.Base+"/", api)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	p.tasks = append(p.tasks, task{"health", func(ctx context.Context) error {
 		stop := context.AfterFunc(ctx, func() { srv.Close() })
@@ -226,7 +235,7 @@ func (p *process) health() error {
 }
 
 // stats serves the stats document to loopback clients only, whatever
-// REOPENEDSPY_HTTP_BIND is, snapshotting each runtime under its lock.
+// RENWSPY_HTTP_BIND is, snapshotting each runtime under its lock.
 func (p *process) stats(w http.ResponseWriter, r *http.Request) {
 	if peer, err := netip.ParseAddrPort(r.RemoteAddr); err != nil || !peer.Addr().Unmap().IsLoopback() {
 		http.NotFound(w, r)

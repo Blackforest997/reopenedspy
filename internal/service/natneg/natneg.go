@@ -11,19 +11,21 @@ import (
 	"net/netip"
 	"time"
 
-	nn "github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/natneg"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/relay"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/stats"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/relay"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/stats"
+	nn "github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/natneg"
 )
 
 // Defaults for Options.
 const (
 	DefaultDeadbeatTimeout = 10 * time.Second
 	DefaultRetryInterval   = 2 * time.Second
+	DefaultERTWindow       = 3 * time.Second
 	DefaultTickInterval    = time.Second
 	DefaultMaxSessions     = 4096
 	DefaultAdaptiveMemory  = 10 * time.Minute
+	DefaultJoinWindow      = 30 * time.Second
 )
 
 // natifyCookie is the cookie of NAT detection requests (NatifyHandler).
@@ -55,6 +57,9 @@ type Options struct {
 	DeadbeatTimeout time.Duration
 	// RetryInterval spaces ERT and CONNECT resends (2 s).
 	RetryInterval time.Duration
+	// ERTWindow ends a client's probing this long after its first probe (3 s),
+	// so CONNECT beats SvR 2006's 8 s limit (docs/services/natneg.md#ert-external-reachability-test).
+	ERTWindow time.Duration
 	// TickInterval is Run's period (1 s).
 	TickInterval time.Duration
 	// MaxSessions bounds sessions in progress (4096).
@@ -64,6 +69,9 @@ type Options struct {
 	// AdaptiveMemory is how long adaptive mode remembers a pair's attempt
 	// or reported failure (10 min).
 	AdaptiveMemory time.Duration
+	// JoinWindow is how soon after a direct introduction a host's player
+	// count must rise to prove the pair connected (30 s).
+	JoinWindow time.Duration
 }
 
 type role int
@@ -134,11 +142,17 @@ func New(rt *service.Runtime, deps Deps, opts Options) (*Service, error) {
 	if opts.TickInterval <= 0 {
 		opts.TickInterval = DefaultTickInterval
 	}
+	if opts.ERTWindow <= 0 {
+		opts.ERTWindow = DefaultERTWindow
+	}
 	if opts.MaxSessions <= 0 {
 		opts.MaxSessions = DefaultMaxSessions
 	}
 	if opts.AdaptiveMemory <= 0 {
 		opts.AdaptiveMemory = DefaultAdaptiveMemory
+	}
+	if opts.JoinWindow <= 0 {
+		opts.JoinWindow = DefaultJoinWindow
 	}
 	s := &Service{rt: rt, log: rt.Log.With("service", "natneg"), relay: deps.Relay, opts: opts,
 		mains: map[*net.UDPConn]*driver{}, sessions: map[uint32]*session{}, adaptive: newAdaptiveMemory()}
@@ -317,7 +331,20 @@ func (s *Service) MatchReported(ip netip.Addr, game string) {
 	}
 	s.rt.Mu.Lock()
 	defer s.rt.Mu.Unlock()
-	for _, key := range s.adaptive.played(s.rt.Now(), ip.Unmap(), game) {
-		s.log.Info("natneg pair connected", "ip", ip.String(), "game", game, "pair", key[0].String()+","+key[1].String())
+	for _, key := range s.adaptive.played(s.rt.Now(), ip.Unmap(), game, 0) {
+		s.log.Info("natneg pair connected", "ip", ip.String(), "game", game, "pair", key[0].String()+","+key[1].String(), "proof", "game-report")
+	}
+}
+
+// PlayerJoined marks pairs introduced directly to ip for game within JoinWindow
+// as connected (docs/services/natneg.md#adaptive-signals). Takes the runtime lock.
+func (s *Service) PlayerJoined(ip netip.Addr, game string) {
+	if s.opts.Mode != relay.ModeAdaptive || !ip.IsValid() {
+		return
+	}
+	s.rt.Mu.Lock()
+	defer s.rt.Mu.Unlock()
+	for _, key := range s.adaptive.played(s.rt.Now(), ip.Unmap(), game, s.opts.JoinWindow) {
+		s.log.Info("natneg pair connected", "ip", ip.String(), "game", game, "pair", key[0].String()+","+key[1].String(), "proof", "player-joined")
 	}
 }

@@ -91,7 +91,7 @@ GameSpy's proofs need more than a salted hash, so passwords are kept two ways:
   checks use it (read from upstream code: `GPShared.cpp`, the web backend's
   `AuthController`).
 - **`password_enc`**, the password encrypted with AES-256-GCM under the
-  server's key (`REOPENEDSPY_PASSWORD_KEY_FILE`). gstats' `\authp\` by
+  server's key (`RENWSPY_PASSWORD_KEY_FILE`). gstats' `\authp\` by
   profile ID proves `MD5(password + challenge)` (upstream
   `Persist/AuthController.cs` `ProfileIDAuth`); observed from Black Hawk
   Down: Team Sabre (PS2) in production, which could not save stats until
@@ -129,6 +129,7 @@ and namespace -1 mean "any" where noted.
 | `AuthProfile(ctx, profileID, password)` | |
 | `ProofNickEmail`, `ProofUniquenick`, `ProofPreAuth`, `ProofLoginTicket` (`→ GPLogin{User, Profile, Proof, Session}`) | `/v1/Presence/Auth/*` |
 | `GenAuthTicket(ctx, profileID, extra) (token, challenge, error)` | `/v1/Presence/Auth/GenAuthTicket` |
+| `GenNASTicket(ctx, profileID) (token, challenge, error)` | none: DS sign-in ([nas](nas.md#tokens)) |
 | `TestPreAuth(ctx, token, challenge, app)` | `/v1/Auth/TestPreAuth` |
 | `PersistPreAuth(ctx, token, sesskey, response)`, `PersistProfileAuth(ctx, profileID, sesskey, response)` | `/v1/Persist/Auth/PreAuth`, `ProfileIDAuth` |
 | `NewSession`, `SessionByKey`, `DeleteSession`, `LookupSession` | `/v1/Auth/Session`, `GetSession` |
@@ -141,7 +142,7 @@ has its challenge first, the server's reply proof the server's first. The
 user part is `nick@email` (stored nick and email) or the uniquenick,
 prefixed by `partnercode@` when the partner code is not 0. For a login
 ticket both password and user part are the ticket; for a pre-auth token the
-password is the token's signature and the user part the token.
+password is the token's challenge and the user part the token.
 
 ### Pre-auth tokens
 
@@ -152,6 +153,13 @@ the requested extra. The key is 512-bit because GP's auth token field is
 255 bytes (BF2142 caps it; upstream `PresencePreAuthPrivateKey`). Go's
 `crypto/rsa` refuses keys under 1,024 bits, so `Signer` implements signing
 on `math/big`; it is checked against `crypto/rsa` with a 1,024-bit key.
+
+NAS tokens (`GenNASTicket`) add `"kind":"nas"` and last 24 hours. Their
+challenge is eight capital letters from the signature's last eight bytes
+(each byte modulo 26), because DS games keep an eight-character challenge
+([nas](nas.md#tokens)). Because that is guessable and token JSON is
+unsigned, the service keeps the NAS tokens it issued in memory until they
+expire and refuses any other token of that kind; a restart forgets them.
 
 `Options.Signer` takes a key from `LoadSigner(path)`: PKCS#1 or PKCS#8 as
 PEM, base64 DER (upstream's setting format) or raw DER. Without one, `New`
@@ -167,8 +175,8 @@ hours. GP renews its ticket 5 minutes before expiry.
 
 | Setting (proposed) | Default | Meaning |
 | --- | --- | --- |
-| `REOPENEDSPY_PREAUTH_KEY_FILE` | unset: ephemeral key | pre-auth signing key file |
-| `REOPENEDSPY_SESSION_TTL` | 6h | auth session life |
+| `RENWSPY_PREAUTH_KEY_FILE` | unset: ephemeral key | pre-auth signing key file |
+| `RENWSPY_SESSION_TTL` | 6h | auth session life |
 
 ## Upstream
 
@@ -190,7 +198,7 @@ Differences on purpose:
   produce. gstats `\authp\` by profile ID needs a decision (see Retail
   tests).
 - **Uniqueness in the database.** Upstream checked uniquenicks in code;
-  ReOpenedSpy also has a unique index, and an email index per partner code.
+  renwspy also has a unique index, and an email index per partner code.
 - **Profile deletes are soft** (upstream hard-deleted profiles, which its
   buddy foreign keys would refuse).
 - **Missing-profile check.** `AuthNickEmail` reports `ErrNickInvalid` for a

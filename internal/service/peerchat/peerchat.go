@@ -11,9 +11,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/peerchat"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/storage"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/storage"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/peerchat"
 )
 
 // Port is peerchat's well-known TCP port.
@@ -62,6 +62,8 @@ type Deps struct {
 	Accounts Accounts
 	// KeyOverlay may be nil; it replaces channel keys clients publish.
 	KeyOverlay KeyOverlay
+	// Waiting may be nil; it receives group rooms' user counts.
+	Waiting *Waiting
 }
 
 // KeyOverlay supplies current values for a member's channel keys, for games

@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/catalog"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/kvreader"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/stats"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/catalog"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/stats"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/kvreader"
 )
 
 // Server is one game server (upstream's "gamename:id:" Redis hashes).
@@ -208,15 +208,16 @@ func (r *Registry) All() []*Server {
 // Len is the number of servers, deleted ones included.
 func (r *Registry) Len() int { return len(r.servers) }
 
-// GroupServers counts a group's listed servers (upstream numservers).
-func (r *Registry) GroupServers(gameID, groupID int) int {
-	n := 0
+// GroupServers counts a group's listed servers (upstream numservers) and
+// sums their numplayers keys.
+func (r *Registry) GroupServers(gameID, groupID int) (servers, players int) {
 	for _, s := range r.servers {
 		if !s.Deleted && s.Game != nil && s.Game.ID == gameID && s.GroupID() == groupID {
-			n++
+			servers++
+			players += max(kvreader.Atoi(s.Keys["numplayers"]), 0)
 		}
 	}
-	return n
+	return servers, players
 }
 
 // Purge removes servers without a heartbeat for ttl (the Redis expiry of

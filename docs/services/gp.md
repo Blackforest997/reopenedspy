@@ -1,7 +1,7 @@
 # GP (Presence)
 
-Package `internal/service/gp`, wire helpers in `internal/protocol/gp`.
-Listener: TCP 29900 (`REOPENEDSPY_GP_PORT`), runtime `presence` (shared with
+Package `internal/service/gp`, wire helpers in `pkg/protocol/gp`.
+Listener: TCP 29900 (`RENWSPY_GP_PORT`), runtime `presence` (shared with
 [search](search.md)). Accounts come from the [account service](accounts.md).
 
 ## Role
@@ -9,7 +9,7 @@ Listener: TCP 29900 (`REOPENEDSPY_GP_PORT`), runtime `presence` (shared with
 GameSpy Presence: login, account and profile commands, buddy and block
 lists, buddy messages and buddy status. Upstream ran several GP processes
 that talked over AMQP (`presence.core`/`presence.buddies`) and stored
-status in Redis; ReOpenedSpy keeps every GP connection in one runtime and tells
+status in Redis; renwspy keeps every GP connection in one runtime and tells
 buddies directly (the "hub": `broadcast`, `deliver`, `online` in `gp.go`).
 
 ## Wire format
@@ -24,7 +24,7 @@ without `\final\` closes the connection.
 Errors are `\error\\err\CODE[\fatal\]\errmsg\TEXT[extra]`; fatal ones close
 the connection after sending. Codes and texts are upstream's
 (`GPShared.cpp`, verbatim with its trailing spaces and swapped newprofile
-texts); `internal/protocol/gp/errors.go` has the table.
+texts); `pkg/protocol/gp/errors.go` has the table.
 
 ## Messages
 
@@ -38,13 +38,13 @@ C: client. "Login" marks commands ignored before a login.
 | S | `\bdy\N\list\A,B,...` | after login when the buddy list is not empty |
 | S | `\blk\N\list\A,B,...` | after login when the block list is not empty |
 | S | `\bm\100\f\P\msg\\|s\|N[\|ss\|TEXT][\|ls\|LOC][\|ip\|IP\|p\|PORT][\|qm\|Q]` | buddy status: after login (blocks, then buddies) and on each change. Blocked profiles, both ways, and offline ones show `\|s\|0\|ss\|Offline`. IP is the address as a big-endian number, PORT the buddy's GP TCP port |
-| S | `\bm\2\f\P\msg\REASON\|signed\|d41d8cd98f00b204e9800998ecf8427e` | buddy request; also re-sent at each login while pending (7 days) |
+| S | `\bm\2\f\P\msg\REASON\|signed\|d41d8cd98f00b204e9800998ecf8427e` | buddy request; also re-sent at each login while pending (7 days). REASON passes through the recipient game's [`RequestReasons`](#per-game-request-reasons) hook |
 | S | `\bm\1\f\P\date\UNIX\msg\TEXT` | offline messages, after login |
 | S | `\lt\TICKET` | ticket renewal 5 minutes before the 6-hour session ends |
 | S | `\ka\` | every 60 s |
 | C | `\ka\`, `\statusinfo\...`, `\inviteto\...` | ignored |
 | C | `\logout\` | ends the session and the connection |
-| C | `\newuser\\email\E\nick\N\(passenc\|passwordenc\|password\|pass)\..\[uniquenick\U\namespaceid\N\partnerid\P\gamename\G\cdkey\K\|cdkeyenc\K]\id\I` | registers, does not log in. `\nur\\userid\U\profileid\P\id\I`. Errors with `[\pid\P]\id\I`: 516 uniquenick taken (with the holder when the password matched), 514 email in use with another password, 513 bad nick, 515 bad uniquenick, 512 bad email (fatal), 4 otherwise (fatal); no email or password: 1. With a CD key and a known gamename the key is registered (errors ignored); with an unknown gamename the reply is followed by fatal error 0 with `Cannot register CD Key - Invalid game supplied` appended |
+| C | `\newuser\\email\E\nick\N\(passenc\|passwordenc\|password\|pass)\..\[uniquenick\U\namespaceid\N\partnerid\P\gamename\G\cdkey\K\|cdkeyenc\K]\id\I` | registers, does not log in. `\nur\\userid\U\profileid\P\id\I`. Errors with `[\pid\P]\id\I`, all fatal (the connection closes): 516 uniquenick taken (with the holder when the password matched), 514 email in use with another password, 513 bad nick, 515 bad uniquenick, 512 bad email, 4 otherwise; no email or password: 1. With a CD key and a known gamename the key is registered (errors ignored); with an unknown gamename the reply is followed by fatal error 0 with `Cannot register CD Key - Invalid game supplied` appended |
 | C | `\status\N\sesskey\..\statstring\S\locstring\L` (login) | sets status; buddies are told |
 | C | `\addbuddy\\newprofileid\P\reason\R` (login) | 1539 already a buddy, 1540 on the block list, 1538 no such profile or self. Stores the request; P's connections get `\bm\2`. Silently dropped when P blocks the sender |
 | C | `\authadd\\fromprofileid\P` (login) | with P's pending request: P's list gets the sender; P gets `\bm\4\f\ME\msg\I have authorized your request to add me to your list\|signed\|d41d8...` then a `\bm\100` |
@@ -64,7 +64,7 @@ C: client. "Login" marks commands ignored before a login.
 
 `passenc`, `passwordenc` and `cdkeyenc` are GameSpy base64 (`[` `]` for 62
 and 63, `_` padding) of the text XORed with the "gspy" Park-Miller
-keystream (`gamespy.cpp` `gspassenc`, `internal/protocol/gp/password.go`).
+keystream (`gamespy.cpp` `gspassenc`, `pkg/protocol/gp/password.go`).
 
 The login proof is described in [accounts](accounts.md#gp-proof).
 
@@ -93,8 +93,21 @@ a profile is offline when its last connection leaves.
 | Option | Default | Proposed setting |
 | --- | --- | --- |
 | `KeepAlive` | 60 s | |
-| `IdleTimeout` | 6 h (upstream: none) | `REOPENEDSPY_GP_IDLE_TIMEOUT` |
-| `OfflineMessages` | 50 per profile; negative disables | `REOPENEDSPY_GP_OFFLINE_MESSAGES` |
+| `IdleTimeout` | 6 h (upstream: none) | `RENWSPY_GP_IDLE_TIMEOUT` |
+| `OfflineMessages` | 50 per profile; negative disables | `RENWSPY_GP_OFFLINE_MESSAGES` |
+| `RequestReasons` | none | wired per game in `internal/server` |
+
+### Per-game request reasons
+
+`RequestReasons` maps a gamename to a function that rewrites a buddy
+request's reason. GP applies it per recipient connection, by the gamename
+that connection logged in with, both when a request is delivered live and
+when pending requests are re-sent at login; other connections of the same
+profile get the reason unchanged. Upstream has no such hook.
+
+| Gamename | Hook | Why |
+| --- | --- | --- |
+| `conflictsops2` | `conflictsops2.RequestReason`: at most 255 bytes, then four spaces | the client cuts four bytes off every reason; a shorter reason hangs it ([Conflict](../games/conflictsops2/README.md#buddy-requests)) |
 
 ## Logging
 
@@ -129,7 +142,7 @@ Differences on purpose:
   request (upstream deleted every request to the authorizer and accepted
   any `fromprofileid` while one existed).
 - **Revoke and delete.** Upstream sent the revoke message to the revoker
-  and also sent one on `delbuddy`; ReOpenedSpy sends `\bm\6` to the profile that
+  and also sent one on `delbuddy`; renwspy sends `\bm\6` to the profile that
   lost the revoker from its list, and `delbuddy` is silent.
 - **Blocks.** Blocked-by lists load at login (upstream only learned of
   blocks made while online); blocking a profile no longer adds it to the
@@ -142,6 +155,26 @@ Differences on purpose:
   second `\pic\`).
 - **newuser** maps "email in use with another password" to 514 like
   search (upstream sent fatal 4).
+- **newuser errors are fatal**: 513 to 516 carry `\fatal\` and close the
+  connection. Upstream marks them non-fatal and keeps the connection
+  (read from upstream code: `code/SharedTasks/src/OS/GPShared.cpp`,
+  `gp_error_data`). Why, read from client code (TOCA Race Driver 3, PS2,
+  SLUS-21182, its GP SDK):
+  - The game registers with `gpConnectNewUser` (call at 0x004241b8), which
+    sends `\newuser\` during the connect handshake.
+  - On a non-fatal error the connect reply handler (0x0042b0c8) drops the
+    operation; only `\fatal\` sets the fatal flag that makes `gpiProcess`
+    (0x004287e8) disconnect. The connection stays negotiating (state 2).
+  - `gpiConnect` (0x0042a920) starts only from state 0 or 4 (4 resets
+    first). Otherwise it fails with `Invalid connection.` and sets the error
+    string, not the error code.
+  - On that failure the game reads `gpGetErrorCode` and reports it. Its
+    connect callback (0x00424bf0) also reads only the code, not the fatal
+    flag, so a fatal 516 shows the same message.
+
+  Observed under PCSX2 with SLUS-21182 on 2026-12-15, before this change:
+  after a 516, the game showed "in use" for two other names, and the server
+  received no traffic for them. Its GP connection stayed open.
 - **newprofile** creates the profile in the login's namespace (upstream:
   namespace 0); `replace` renames `oldnick` to `nick` (upstream deleted
   `oldnick` and renamed the current profile), creating when absent.
@@ -154,8 +187,13 @@ Differences on purpose:
 
 ## Retail tests
 
+- Candidate: whether TOCA Race Driver 3 (PS2) registers a second name
+  after a refused one, now that `newuser` errors are fatal, and whether
+  any game shows a different message for a fatal `newuser` error.
 - Whether clients use `|ip|`/`|p|` (here the GP TCP source address, as
   upstream) for direct buddy connections, or need the login's `\port\`.
 - GP SDK reaction to pending requests re-sent at every login.
+- Conflict: Global Terror (PS2) with padded request reasons
+  ([Conflict](../games/conflictsops2/README.md#retail-tests)).
 - `\otherslist\` and `\revoke\` semantics against a retail buddy UI.
 - Offline message `\date\` display.

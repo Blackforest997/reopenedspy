@@ -5,11 +5,11 @@ import (
 	"errors"
 	"strconv"
 
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/gp"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/kv"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/accounts"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/storage"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/accounts"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/storage"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/gp"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/kv"
 )
 
 // unlocked runs a storage operation without Runtime.Mu and reports whether
@@ -77,7 +77,9 @@ func (g *Service) addBuddy(ctx context.Context, p *peer, m kv.Message) (service.
 	}
 	p.s.Log.Info("gp buddy request", "profile_id", from, "to", to)
 	if !blocked {
-		g.deliver(to, requestMessage(from, reason))
+		for _, q := range g.online(to) {
+			g.send(q, g.requestMessage(q, from, reason))
+		}
 	}
 	return service.Keep, nil
 }

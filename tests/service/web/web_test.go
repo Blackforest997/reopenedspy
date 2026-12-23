@@ -8,10 +8,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/web"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/web/commerce"
-	"github.com/dead-game-entrepreneurs/reopenedspy/tests/service/web/webtest"
-	"github.com/dead-game-entrepreneurs/reopenedspy/tests/support/servicetest"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/web"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/web/commerce"
+	"github.com/dead-game-entrepreneurs/renwspy/tests/service/web/webtest"
+	"github.com/dead-game-entrepreneurs/renwspy/tests/support/servicetest"
 )
 
 type named string
@@ -58,6 +58,45 @@ func TestMuxRoutesByHostAndPath(t *testing.T) {
 		{"unknown.example", "/", "404"},
 	} {
 		require.Equal(t, c.want, hostGet(t, url, c.host, c.path), c.host+c.path)
+	}
+}
+
+// renwspy-client and patched executables swap gamespy.com for renwspy.com
+// in URLs, so the Host header names renwspy.com.
+func TestMuxDomainAliases(t *testing.T) {
+	aliases, err := web.ParseDomainAliases(web.DefaultDomainAliases)
+	require.NoError(t, err)
+	require.Equal(t, []web.DomainAlias{{From: "renwspy.com", To: "gamespy.com"}}, aliases)
+	mux := web.NewMux(servicetest.Logger(), web.DefaultRoutes(web.Handlers{
+		Auth: named("auth"), Sake: named("sake"), GSA: named("gsa"), GameStats: prefixed{"stats"},
+		Conntest: named("conntest"),
+	})...).Alias(aliases...)
+	url := webtest.Serve(t, mux)
+	for _, c := range []struct{ host, path, want string }{
+		{"motd.renwspy.com", "/motd/motd.asp", "gsa"},
+		{"MOTD.RENWSPY.COM:80", "/thug/hs_at.txt", "stats"},
+		{"gamename.auth.pubsvs.renwspy.com", "/AuthService/AuthService.asmx", "auth"},
+		{"gamename.sake.renwspy.com", "/SakeStorageServer/StorageServer.asmx", "sake"},
+		{"motd.gamespy.com", "/motd/motd.asp", "gsa"},
+		{"renwspy.com", "/", "404"},
+		{"motd.notrenwspy.com", "/motd/motd.asp", "404"},
+		{"conntest.nintendowifi.net", "/", "conntest"},
+	} {
+		require.Equal(t, c.want, hostGet(t, url, c.host, c.path), c.host+c.path)
+	}
+
+	for _, v := range []string{"", "off", "OFF"} {
+		aliases, err := web.ParseDomainAliases(v)
+		require.NoError(t, err, v)
+		require.Empty(t, aliases, v)
+	}
+	aliases, err = web.ParseDomainAliases(" Example.NET = gamespy.com. , renwspy.com=gamespy.com")
+	require.NoError(t, err)
+	require.Equal(t, []web.DomainAlias{{From: "example.net", To: "gamespy.com"}, {From: "renwspy.com", To: "gamespy.com"}}, aliases)
+	for _, bad := range []string{"renwspy.com", "renwspy.com=", "com=gamespy.com", "gamespy.com=gamespy.com", "renwspy.com=gamespy.com,",
+		"renwspy.com=gamespy.com=x.net", "a b.com=gamespy.com", "renwspy..com=gamespy.com", "-renwspy.com=gamespy.com"} {
+		_, err := web.ParseDomainAliases(bad)
+		require.Error(t, err, bad)
 	}
 }
 

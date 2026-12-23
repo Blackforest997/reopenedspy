@@ -12,13 +12,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/catalog"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/enctypex"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/kvreader"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/qr2"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/registry"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/sb/filter"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/catalog"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/registry"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/sb/filter"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/enctypex"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/kvreader"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/qr2"
 )
 
 // Client request types (upstream V2Peer.h).
@@ -199,8 +199,8 @@ func be32(b []byte) uint32 {
 }
 
 // sendError sends upstream's plain-text error and closes.
-func sendError(s *service.Session, msg string) service.Outcome {
-	s.Log.Info("server list refused", "reason", msg)
+func sendError(s *service.Session, msg string, attrs ...any) service.Outcome {
+	s.Log.Info("server list refused", append([]any{"reason", msg}, attrs...)...)
 	s.Send([]byte(msg))
 	return service.Close
 }
@@ -237,8 +237,8 @@ func (svc *Service) listRequest(s *service.Session, st *v2State, r *qr2.Reader) 
 	if req.has(limitResultCount) {
 		req.maxResults = int(be32(r.Bytes(4)))
 	}
-	s.Log.Info("server list requested", "for", req.forName, "from", req.fromName, "filter", req.filter,
-		"fields", len(req.fields), "options", req.options)
+	attrs := []any{"for", req.forName, "from", req.fromName, "filter", req.filter,
+		"fields", len(req.fields), "options", req.options}
 
 	req.fromGame, req.forGame = st.last.fromGame, st.last.forGame
 	st.last = req
@@ -252,15 +252,16 @@ func (svc *Service) listRequest(s *service.Session, st *v2State, r *qr2.Reader) 
 	}
 	st.game, st.last.fromGame, st.last.forGame = from, from, target
 	if from == nil || from.SecretKey == "" {
-		return sendError(s, "Invalid source gamename")
+		return sendError(s, "Invalid source gamename", attrs...)
 	}
 	if target == nil || target.SecretKey == "" {
-		return sendError(s, "Invalid target gamename")
+		return sendError(s, "Invalid target gamename", attrs...)
 	}
 	st.gotPair = true
 
 	out := svc.listHeader(s, st)
 	if st.last.has(noServerList) {
+		s.Log.Info("server list requested", attrs...)
 		svc.send(st, out, false)
 		return service.Keep
 	}
@@ -271,6 +272,7 @@ func (svc *Service) listRequest(s *service.Session, st *v2State, r *qr2.Reader) 
 	} else {
 		entries = svc.servers(target, req.fields, st.lastFilter, true, req.maxResults)
 	}
+	s.Log.Info("server list requested", append(attrs, "results", len(entries))...)
 	out = append(out, byte(len(req.fields)))
 	for _, f := range req.fields {
 		// Upstream meant to pick byte or short types but always sent strings.
@@ -318,6 +320,16 @@ func (svc *Service) infoRequest(s *service.Session, st *v2State, r *qr2.Reader) 
 	}
 }
 
+// privateAddr lists localip0 as a Peer SDK host sees itself: a non-LAN
+// address other than the public one is 0.0.0.0 (docs/services/sb.md#private-addresses).
+func privateAddr(s string, public [4]byte) [4]byte {
+	ip := inetAddr(s)
+	if ip != public && ip != broadcast && !netip.AddrFrom4(ip).IsPrivate() {
+		return [4]byte{}
+	}
+	return ip
+}
+
 // serverData encodes one entry (upstream V2Peer::sendServerData).
 func (svc *Service) serverData(st *v2State, e entry, push, full bool) []byte {
 	var flags byte
@@ -342,8 +354,12 @@ func (svc *Service) serverData(st *v2State, e entry, push, full bool) []byte {
 	}
 	var privIP [4]byte
 	if v, ok := e.kv["localip0"]; ok {
-		flags |= privateIPFlag
-		privIP = inetAddr(v)
+		privIP = privateAddr(v, e.ip)
+		// Without a private address a client behind the host's public IP negotiates
+		// instead of dialling 0.0.0.0 (docs/services/sb.md#private-addresses).
+		if privIP != [4]byte{} || ip4(st.sess.Peer) != e.ip {
+			flags |= privateIPFlag
+		}
 	}
 	var privPort uint16
 	if v, ok := e.kv["localport"]; ok {

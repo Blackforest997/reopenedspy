@@ -1,5 +1,5 @@
-// Package newscli is reopenedspy-news: it lists, adds and removes the operator
-// messages games fetch (docs/games/blkhwkdnps2/announcements.md, docs/games/mkarmps2).
+// Package newscli is renwspy-news: it lists, adds, edits and removes the
+// operator messages games fetch (docs/games/blkhwkdnps2/announcements.md, docs/games/mkarmps2).
 package newscli
 
 import (
@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/catalog"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/storage"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/catalog"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/storage"
 )
 
 // UsageError is a bad command line or setup.
@@ -32,9 +32,10 @@ type Env struct {
 }
 
 const usage = `usage:
-  reopenedspy-news list   -game NAME
-  reopenedspy-news add    -game NAME [-game NAME...] [-date YYYY-MM-DD] (-text TEXT | -file PATH | -file -)
-  reopenedspy-news remove -game NAME -id ID`
+  renwspy-news list   -game NAME
+  renwspy-news add    -game NAME [-game NAME...] [-date YYYY-MM-DD] (-text TEXT | -file PATH | -file -)
+  renwspy-news edit   -game NAME -id ID [-date YYYY-MM-DD] [-text TEXT | -file PATH | -file -]
+  renwspy-news remove -game NAME -id ID`
 
 type games []string
 
@@ -50,7 +51,7 @@ func Run(ctx context.Context, args []string, env Env) error {
 		return UsageError{errors.New(usage)}
 	}
 	cmd := args[0]
-	fs := flag.NewFlagSet("reopenedspy-news "+cmd, flag.ContinueOnError)
+	fs := flag.NewFlagSet("renwspy-news "+cmd, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var names games
 	fs.Var(&names, "game", "gamename from the catalog (repeat to add to several games)")
@@ -74,6 +75,8 @@ func Run(ctx context.Context, args []string, env Env) error {
 		return list(ctx, env, names[0], ids[0])
 	case cmd == "add" && len(ids) > 0:
 		return add(ctx, env, names, ids, *date, *text, *file)
+	case cmd == "edit" && len(ids) == 1 && *id > 0:
+		return edit(ctx, env, names[0], ids[0], *id, *date, *text, *file)
 	case cmd == "remove" && len(ids) == 1 && *id > 0:
 		if err := env.Store.DeleteNews(ctx, ids[0], *id); err != nil {
 			return fmt.Errorf("remove %s message %d: %w", names[0], *id, err)
@@ -103,30 +106,42 @@ func list(ctx context.Context, env Env, name string, gameID int) error {
 	return nil
 }
 
-func add(ctx context.Context, env Env, names []string, ids []int, date, text, file string) error {
+// readText returns -text, or the -file it names (- for standard input).
+func readText(env Env, text, file string) (string, error) {
 	switch {
-	case (text == "") == (file == ""):
-		return UsageError{errors.New("give exactly one of -text and -file")}
 	case file == "-":
 		b, err := io.ReadAll(env.In)
-		if err != nil {
-			return err
-		}
-		text = string(b)
+		return string(b), err
 	case file != "":
 		b, err := os.ReadFile(file)
-		if err != nil {
-			return err
-		}
-		text = string(b)
+		return string(b), err
 	}
-	published := env.Now().UTC()
-	if date != "" {
-		d, err := time.Parse(time.DateOnly, date)
-		if err != nil {
-			return UsageError{fmt.Errorf("-date %q: want YYYY-MM-DD", date)}
-		}
-		published = d
+	return text, nil
+}
+
+// parseDate reads -date, or returns def when it is not given.
+func parseDate(date string, def time.Time) (time.Time, error) {
+	if date == "" {
+		return def, nil
+	}
+	d, err := time.Parse(time.DateOnly, date)
+	if err != nil {
+		return time.Time{}, UsageError{fmt.Errorf("-date %q: want YYYY-MM-DD", date)}
+	}
+	return d, nil
+}
+
+func add(ctx context.Context, env Env, names []string, ids []int, date, text, file string) error {
+	if (text == "") == (file == "") {
+		return UsageError{errors.New("give exactly one of -text and -file")}
+	}
+	text, err := readText(env, text, file)
+	if err != nil {
+		return err
+	}
+	published, err := parseDate(date, env.Now().UTC())
+	if err != nil {
+		return err
 	}
 	for i, gameID := range ids {
 		m, err := env.Store.AddNews(ctx, storage.NewsMessage{GameID: gameID, Published: published, Body: text})
@@ -138,5 +153,38 @@ func add(ctx context.Context, env Env, names []string, ids []int, date, text, fi
 		}
 		fmt.Fprintf(env.Out, "added %s message %d (%s)\n", names[i], m.ID, m.Published.Format(time.DateOnly))
 	}
+	return nil
+}
+
+// edit replaces a message's date and/or text, keeping its language; the
+// change is the CLI's, so its admin (updated_by) is cleared.
+func edit(ctx context.Context, env Env, name string, gameID int, id int64, date, text, file string) error {
+	if text != "" && file != "" || date == "" && text == "" && file == "" {
+		return UsageError{errors.New("give -date, and at most one of -text and -file")}
+	}
+	m, err := env.Store.NewsMessage(ctx, gameID, id)
+	if err != nil {
+		return fmt.Errorf("edit %s message %d: %w", name, id, err)
+	}
+	if text != "" || file != "" {
+		if m.Body, err = readText(env, text, file); err != nil {
+			return err
+		}
+	}
+	if m.Published, err = parseDate(date, m.Published); err != nil {
+		return err
+	}
+	m.UpdatedBy = ""
+	m, err = env.Store.UpdateNews(ctx, m)
+	if errors.Is(err, storage.ErrInvalid) {
+		return UsageError{errors.New("the message is empty or dated before 2000")}
+	}
+	if errors.Is(err, storage.ErrStale) {
+		return fmt.Errorf("edit %s message %d: it changed while editing; nothing was saved, run the command again", name, id)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(env.Out, "edited %s message %d (%s)\n", name, m.ID, m.Published.Format(time.DateOnly))
 	return nil
 }

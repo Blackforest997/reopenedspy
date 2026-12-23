@@ -13,12 +13,12 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/catalog"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/gstats"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/kv"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/stats"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/storage"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/catalog"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/stats"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/storage"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/gstats"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/kv"
 )
 
 // Port is the well-known gstats TCP port.
@@ -88,6 +88,14 @@ type Options struct {
 	// CDKeyFallbackProfile, when set, is the profile a failed CD key
 	// \authp\ signs in as (upstream PersistCdKeyAuthFallbackProfile).
 	CDKeyFallbackProfile int
+	// KeyDefaults answers keyed reads of values never stored, for clients
+	// that cannot parse an empty reply (THUG); nil answers nothing.
+	KeyDefaults KeyDefaults
+}
+
+// KeyDefaults gives a keyed persist value's default, if its game has one.
+type KeyDefaults interface {
+	PersistDefault(k storage.PersistKey, key string) ([]byte, bool)
 }
 
 // Defaults.

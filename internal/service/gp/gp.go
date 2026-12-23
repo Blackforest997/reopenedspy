@@ -13,12 +13,12 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/gp"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/kv"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/accounts"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/stats"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/storage"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/accounts"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/stats"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/storage"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/gp"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/kv"
 )
 
 // Accounts is what GP needs from the account service (*accounts.Service).
@@ -90,6 +90,9 @@ type Options struct {
 	OfflineMessages int
 	// App names GP's auth sessions; default "gp".
 	App string
+	// RequestReasons rewrite a buddy request's reason for recipients logged in
+	// as the keyed gamename (docs/services/gp.md#per-game-request-reasons).
+	RequestReasons map[string]func(reason string) string
 }
 
 // Service is the GP service of the presence runtime.

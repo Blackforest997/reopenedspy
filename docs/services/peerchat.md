@@ -1,7 +1,7 @@
 # Peerchat
 
 Package `internal/service/peerchat`, wire helpers in
-`internal/protocol/peerchat`, storage domain `peerchat`
+`pkg/protocol/peerchat`, storage domain `peerchat`
 (`internal/storage/peerchat.go`, migration `0004_peerchat.sql`).
 
 ## Role
@@ -14,7 +14,7 @@ per-channel-user key/value stores with broadcast keys, and operator tools
 for persistent bans and channel settings.
 
 Upstream ran several peerchat processes sharing Redis and fanning events out
-over RabbitMQ; ReOpenedSpy runs one in-memory server in the `chat` runtime. All
+over RabbitMQ; renwspy runs one in-memory server in the `chat` runtime. All
 channel and user state is guarded by `Runtime.Mu`; only usermodes,
 chanprops and global operators are persistent.
 
@@ -83,13 +83,53 @@ handler (read from client code: GameSpy Arcade's `Aphex.exe`). Upstream sent
 nothing on success (upstream `server/commands/handle_registernick.cpp`), so
 the first chat login never finished (**observed**: GameSpy Arcade 2.0.5,
 build 5228, stayed on "Connecting" against OpenSpy, 2026-10-23, and failed
-with "Registration Timeout" after 60 s against ReOpenedSpy, 2026-12-12). A
-successful `REGISTERNICK` on a connection without a nick therefore takes
-`<uniquenick>-gs` as `NICK *` does, and registration completes once `USER`
-has arrived. A nick sent before `USER` is kept, and a registered user only
-gains the uniquenick. With this, Arcade's first chat login completes: `001`
-follows the `REGISTERNICK` and Arcade joins its channels about 30 ms later
+with "Registration Timeout" after 60 s against renwspy, 2026-12-12). A
+successful `REGISTERNICK` on a connection without a nick therefore takes the
+[login nick](#login-nicks) as `NICK *` does, and registration completes once
+`USER` has arrived. Otherwise a success only sets the uniquenick. With
+this, Arcade's first chat login completes: `001` follows the `REGISTERNICK`
+and Arcade joins its channels about 30 ms later
 (**observed**: GameSpy Arcade 2.0.5, build 5228, 2026-12-13).
+
+`USER` may omit its username and realname. GameSpy's plain `chatConnect`
+(no gamename, so no `CRYPT` or `USRIP`) sends them empty, and sends `USER`
+before `NICK`:
+
+```
+USER  127.0.0.1 <server> :
+NICK <nick>
+```
+
+**Client:** WWE SmackDown! vs. Raw (`SLUS_210.60`, US) opens such a
+connection from its online overlay (`OnlineMenu.bin` in `BIN/BIN.PAC`, the
+call at `0x51a5b4`), and the chat SDK in `SLUS_210.60` builds the two lines
+above (`0x309e20`, `0x309d50`). Its callbacks react only to the welcome or a
+nick error, so a refused `USER` leaves the game waiting. **Observed** on
+2026-12-14: a console reconnecting right after a match logged only that
+`NICK` and timed out after 60 s (`Registration Timeout`). The `USER` line
+itself was not logged, because a `461` was not logged then; that it was this
+line is read from the client code. **Upstream:** `USER` needs four
+arguments (`server/Peer.cpp`, the `USER` command entry; `461` from its
+dispatcher), and `server/commands/handle_user.cpp` keeps a lone `:` as the
+realname, which fails the nick rule (`468`).
+
+Empty fields are dropped when the line is split, so `USER` with three
+fields whose last starts with `:` has no username. The server then uses the
+username the Peer SDK would have built from the client's address
+([Peer SDK usernames](#peer-sdk-usernames)) with profile ID 0, and accepts
+an empty realname.
+
+### Peer SDK usernames
+
+The Peer SDK names its user `X<ip>X|<profileid>`. `<ip>` is the IPv4
+address as `inet_addr` stores it on the little-endian EE (first octet in the
+low byte), XORed with `0xc3801dc7`, printed as eight hex digits and mapped
+through `aFl4uOD9sfWq1vGp` (digit `0` is `a`, `f` is `p`). **Client:** the
+SvR 2005 overlay at `0x533670` (`%08x`, the key, and the table), and
+`X%sX|%d` at `0x5339b0`. Its fallback string `14saFv19` is what this
+encoding gives for address 0 (computed from the encoder, not traced to where
+the fallback is used).
+`peerchat.PeerUsername` builds it.
 
 Commands marked "registered" below answer `421 <CMD> :Unknown Command`
 before that, as do operator commands for users without the privilege.
@@ -104,15 +144,15 @@ Client to server unless noted; "min" is the minimum argument count.
 | Command | Min | Behavior and replies |
 | --- | --- | --- |
 | `CRYPT des 1 <game>` | 3 | See above |
-| `NICK <nick>` | 1 | `432 <nick> :Erroneous nickname`; `433 <nick> :Nickname is already in use`. `NICK *` takes `<uniquenick>-gs` after a login, else `709 :No uniquenick registered`. A logged-in user taking its own uniquenick (or `-gs`) from someone else disconnects that user (`Duplicate Login`). After registration a change is announced as `:old!user@* NICK :new` to the user and everyone sharing a channel |
-| `USER <user> <host> <server> :<realname>` | 4 | Only the first word of the realname is kept; either failing the nick rule answers `468 <value> :Erroneous User` / `:Erroneous Realname` |
+| `NICK <nick>` | 1 | `432 <nick> :Erroneous nickname`; `433 <nick> :Nickname is already in use`. `NICK *` takes the login's nick ([login nicks](#login-nicks)), else `709 :No uniquenick registered`. A logged-in user taking its own uniquenick (or its login nick) from someone else disconnects that user (`Duplicate Login`). After registration a change is announced as `:old!user@* NICK :new` to the user and everyone sharing a channel |
+| `USER <user> <host> <server> :<realname>` | 3 | Only the first word of the realname is kept; either failing the nick rule answers `468 <value> :Erroneous User` / `:Erroneous Realname`. An empty realname is accepted; a missing username is generated ([above](#registration)) |
 | `PING [:x]` | 0 | `:s PONG s :x` |
 | `PONG` | 0 | Nothing |
 | `CDKEY <key>` | 1 | `706 1 Success` (keys are not checked, as upstream) |
 | `LOGIN <ns> <uniquenick> <password>` | 3 | Uniquenick login (any partner). `LOGIN <ns> * <password> :<nick>@<email>` logs in by account email and profile nick. The password is the plain password or its MD5 hex (chat clients send the hash). `707 <userid> <profileid>` then the operator check; failure `708 :Invalid login information (0)` |
 | `LOGINPREAUTH <token> <challenge>` | 2 | GP pre-authentication; replies as `LOGIN` |
 | `OPER <uniquenick> <unused> <password>` | 3 | Namespace 1, partner 0. Success: `NOTICE :Authenticated` from SERVER, then the operator check; failure is silent |
-| `REGISTERNICK <ns> <uniquenick> [cdkey]` | 2 | Gives the logged-in profile a uniquenick. On a connection without a nick it then takes `<uniquenick>-gs` as `NICK *` does, completing registration once `USER` has arrived ([Registration](#registration)); failure `711 :0 \` |
+| `REGISTERNICK <ns> <uniquenick> [cdkey]` | 2 | Gives the logged-in profile a uniquenick. On a connection without a nick it then takes the [login nick](#login-nicks), completing registration once `USER` has arrived ([Registration](#registration)); failure `711 :0 \` |
 | `USRIP` / `USERHOST [<nick>]` | 0 | Without a nick: `:s 302  :<nick>=+<user>@<ip>` with an empty name field (the SDK asks before `NICK` to learn its address). With a nick: `302 :<nick>=+<user>@<addr>` or `401` |
 | `QUIT [:reason]` | 1 | Disconnect with the reason |
 | `PRIVMSG`/`NOTICE`/`UTM`/`ATM <targets> :<text>` | 2 | Comma-separated targets. Channels: `401` if missing, `404 :Cannot send to channel` when moderated (`+m`) without voice, `+n` and outside, or gagged; members except the sender receive it. Users: delivered as `:from PRIVMSG <them> :text`, address shown to global owners only. User-gagged (`+g`) senders' PRIVMSG/NOTICE are dropped; a PRIVMSG starting with `\x01` other than `ACTION` is dropped without the CTCP privilege. Registered |
@@ -153,7 +193,7 @@ flood weight is at or above 5500.
 
 Channel modes (`EChannelBasicModes`): `n`=1 no outside messages, `t`=2,
 `m`=4 moderated, `p`=8 private, `s`=16 secret, `i`=32 invite only, `z`=64
-stay open, `r`=128 staging room (the creator gets op by host), `e`=256 ops
+stay open, `r`=128 staging room (the creator gets op by host and profile), `e`=256 ops
 obey the limit, `u`=512 auditorium, `q`=1024 auditorium showing voiced.
 
 Channel-user and usermode flags (`EUserChannelFlag`): in channel 1, `v`=2,
@@ -198,6 +238,80 @@ Limits (upstream `Peer.h`): flood weight per command (`NICK` 150, `JOIN` and
 over 1024 bytes when no more input is buffered also disconnects. Registration
 timeout 60 s, ping timeout 300 s.
 
+### Staging rooms
+
+A new staging room (`#GSP!<gamename>!<name>`, at least two `!`) is `+r`
+unless chanprops set its modes. Under `+r` the creator's join adds the
+temporary "Staging room - Creator record" usermode, which makes users from
+the creator's IP op (`MODE #room +o <creator>` from `SERVER`, `@` in
+`NAMES`); a logged-in creator's record also names its profile, so only that
+profile qualifies. Chanprops for a matching mask replace the modes, so a
+record for `#GSP!*` must include `r` to keep this.
+
+The Peer SDK treats the staging room's op as the host. **Client:** the SvR
+2005 overlay accepts a launch (`GML` as a UTM, or `@@@GML ...` as a
+`PRIVMSG`, at `0x52fb10`) only from a player whose Peer flag `0x20` is set
+(`0x52f690` calling `0x536b30`), and sets that flag from chat op status
+(`0x536360`). **Observed** on 2026-12-14, before rooms were `+r`: hosts
+sent the launch (their `b_flags` became `srhg`), then left chat for the
+match, while joiners stayed in the room and went back to the room list. The
+hosts gave up after 25 to 85 s and signed in again. **Upstream:** a channel
+starts with no modes (`tasks/Channel.cpp`, `CreateChannel`) and only a
+chanprops record makes it `+r` (`tasks/Perform_UserJoinChannel.cpp`).
+
+A joiner behind the creator's IP no longer becomes a second op; SvR 2006's
+join failure behind one IP came from [member order](#member-order), not
+from the op.
+
+### Member order
+
+`NAMES`, `GETCKEY` replies and the other per-member lists go in join order,
+so a staging room's creator comes first. **Client** (SvR 2006
+`OnlineMenu.bin`): the staging screen (`0x5cbb70`) takes the first player
+of the room's list (`0x5c2c80`, built in reply order by the player-info
+callback `0x5a7d40`) as the host and fetches its record into slot 0; if
+that player is the joiner itself, slot 0 stays empty and the screen shows
+"Join Failed : game room no longer available" (text `0x1333`). **Observed**
+on 2026-12-14 in the PCSX2 debugger: the joiner's slot table was empty at
+that check, and with upstream's order the joiner (a later, string-smaller
+user ID) was listed before the host. With the host first, the joiner then
+fetches the host's record from [persistent storage](gstats.md#persist-types-and-slots),
+which failed next. **Upstream:** members are a Redis
+sorted set with equal scores, so user IDs compare as strings and user 10
+precedes user 9.
+
+### Group rooms
+
+A group room (`#GPG!<groupid>`) is a game's lobby. Its user count, kept
+outside the runtime lock, fills the group's `numwaiting` in
+[server lists](sb.md#groups). **Client:** Peer SDK games request
+`\hostname\numwaiting\maxwaiting\numservers\numplayers` for groups
+(SvR 2006 `OnlineMenu.bin`, string at `0x63ef1a`). **Observed** on
+2026-12-14: SvR 2006's lobby list showed "Lobby 1 0/20" while a player sat
+in `#GPG!1390`; that the screen shows `numwaiting/maxwaiting` is a
+**candidate**.
+
+### Login nicks
+
+After `LOGIN`, `NICK *` takes `<uniquenick>-gs` for a profile in namespace
+0 or 1 (GameSpy's own), `<uniquenick>-thq` in THQ's namespace 7, and the
+bare `<uniquenick>` in other partner namespaces. `REGISTERNICK` moves the
+session to its new namespace, and a resolved nick that fails the nick
+rules gets `432`. **Upstream:** always `-gs`
+(`server/commands/handle_nick.cpp`).
+
+**Client** (WWE SmackDown! vs. Raw 2006 `OnlineMenu.bin`, decompressed from
+`BIN/BIN.PAC`, loaded at `0x5a3a80`): the game's namespace (`0x39b020` in
+`SLUS_212.86`, initialised to 7) goes to the Peer SDK's login
+(`0x5a98e0`), and while it is non-zero every player name gets `-thq`
+appended before the game asks the SDK about that player (`0x5bbb40`), for
+example whether they are ready (`0x5aa5e0` calling `peerGetReady`);
+incoming nicks have `-thq` stripped for display (`0x5bbc30`). **Observed**
+on 2026-12-14: with bare nicks, each console saw only its own ready
+although both `b_flags` broadcasts were delivered. **Observed** in
+production logs on 2026-12-14: Black Hawk Down (`blkhwkdnps2`) and Team
+Sabre (`blkhwkdntsps2`) sign in with namespace 1 and play with `-gs` nicks.
+
 ## Collaborators
 
 - **Accounts** (`Deps.Accounts`): `LoginUniquenick`, `LoginEmail`,
@@ -214,7 +328,7 @@ timeout 60 s, ping timeout 300 s.
 ### Key overlay
 
 `Deps.KeyOverlay` (`ChannelKeys(gameID, profileID) map[string]string`) lets
-a game supply current values for a member's channel keys. **ReOpenedSpy
+a game supply current values for a member's channel keys. **renwspy
 addition**; upstream has no equivalent.
 - **`SETCKEY`:** pairs the overlay supplies are stored and broadcast
   (`702 … BCAST`) with the overlay's value, not the client's.
@@ -237,8 +351,9 @@ At info: `peerchat crypt` (gamename), `peerchat registered`, `peerchat
 login`, `peerchat operator`, `peerchat nick changed`, `peerchat kick`,
 `peerchat kill`, ban, usermode and chanprops changes, `peerchat disconnect`
 (server reasons only; QUIT and KILL text is logged as `quit`/`killed`).
-Commands are logged at debug by name only; message text, passwords, keys and
-cipher challenges are never logged.
+Commands are logged at debug by name only, and so are known commands refused
+with `421` or `461` (`peerchat command rejected`); message text, passwords,
+keys and cipher challenges are never logged.
 
 ## Upstream
 
@@ -301,15 +416,29 @@ Redis/AMQP plumbing; wire formats are otherwise kept):
 - A `TOPIC` set by chanprops comes from `s` (upstream: undecodable sender,
   normally shown as the server name).
 - `REGISTERNICK` with one argument answers 461 (upstream crashed) and a
-  success sets the uniquenick used by `NICK *`. On a connection without a
-  nick a success also takes `<uniquenick>-gs` and completes registration
-  once `USER` has arrived (upstream sent nothing, so GameSpy Arcade's first
-  chat login never finished).
+  success sets the uniquenick used by `NICK *`. On a connection
+  without a nick a success also takes the login nick and completes
+  registration once `USER` has arrived (upstream sent nothing, so GameSpy
+  Arcade's first chat login never finished).
 - `LISTLIMIT <n> <mask>` uses the mask (upstream ignored it unless a fourth
   field followed) and caps live channels at exactly n.
 - Global operators are one row per profile (upstream ORed several rows).
 - Nick lookups for user commands use the live nick; user keys always hold
   current standard details.
+- `USER` without a username or realname registers, for GameSpy's plain
+  `chatConnect`. Upstream answered `461` (`server/Peer.cpp`) or `468`
+  (`server/commands/handle_user.cpp`).
+- Staging rooms are `+r` by default, so their creator is op
+  ([staging rooms](#staging-rooms)). Upstream needed a chanprops record.
+- Members are listed in join order ([member order](#member-order));
+  upstream compared user IDs as strings.
+- The staging creator record names a logged-in creator's profile; upstream
+  matched the host alone (`tasks/Perform_UserJoinChannel.cpp`), so a joiner
+  behind the creator's IP became op too.
+- Group rooms' user counts fill server lists' `numwaiting`
+  ([group rooms](#group-rooms)); upstream never filled it.
+- `NICK *` adds `-gs` only for GameSpy's namespaces and `-thq` for THQ's
+  ([login nicks](#login-nicks)); upstream added `-gs` for every namespace.
 
 ## Retail tests
 
@@ -324,3 +453,32 @@ Candidates read from upstream code, not yet confirmed with a retail game:
 - The standard `401 <me> <target>` form for unknown users.
 - `USRIP` before `NICK` answering `:s 302  :=+@<ip>`.
 - Group room `groupname` from the catalog matches what clients expect.
+
+Candidates read from client code (WWE SmackDown! vs. Raw, `SLUS_210.60`):
+
+- **Observed** on 2026-12-14: once welcomed, the plain `chatConnect`
+  continues. A host opens it right after launching a match, sends nothing
+  on it, and quits it when the match ends. Matches with an op host are not
+  yet observed.
+- **Observed** on 2026-12-14: once the host is op, the joiner follows the
+  launch into the match ([staging rooms](#staging-rooms)).
+- **Candidate:** SvR 2006 joins work once the host is listed first
+  ([member order](#member-order)), including two consoles behind one IP.
+- **Candidate:** the SvR 2006 lobby list shows each group room's
+  `numwaiting` ([group rooms](#group-rooms)).
+- **Candidate:** consoles accept the generated `X<ip>X|0` username of such a
+  user, for example when it hosts a staging room.
+
+Candidates from retail runs and reports:
+
+- **Observed** on 2026-12-14 under PCSX2: SvR 2006 (`smackdn2ps2`,
+  namespace 7) joiners stay in a staging room once they compute the host's
+  room name ([server browsing private addresses](sb.md#private-addresses)),
+  see the host first ([member order](#member-order)) and load its record
+  ([gstats](gstats.md#persist-types-and-slots)). **Candidate:** readies
+  sync and matches start with `-thq` nicks ([login nicks](#login-nicks)).
+- Other partner-namespace games accept the bare uniquenick from `NICK *`
+  (their suffixes, if any, are unknown).
+  Production profiles on 2026-12-14 also use namespaces 13, 17, 19 and 34;
+  19 is AND1: Streetball Online (`and1sballps2`, by its saved data), and the
+  games behind 13, 17 and 34 are not yet known (a sign-in logs its game).

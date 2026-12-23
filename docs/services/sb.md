@@ -48,8 +48,8 @@ Encryption (`enctype`):
 | Enctype | Behavior |
 | --- | --- |
 | 0 | Plain |
-| 1 | The whole response is held and sent at the end, encrypted: `internal/protocol/enctype1` (58-byte header: u32 BE total length, 42, 218, 13 random, 16 key bytes as indexes into the enctype 1 table, 1 random, 4-byte encshare seed, 18 random; then data) |
-| 2 | After validation the first packet starts with `13 ^ 0xEC` and 13 random key bytes XOR the secret key; everything after is `internal/protocol/enctype2` (GameSpy C Engine SDK cipher) |
+| 1 | The whole response is held and sent at the end, encrypted: `pkg/protocol/enctype1` (58-byte header: u32 BE total length, 42, 218, 13 random, 16 key bytes as indexes into the enctype 1 table, 1 random, 4-byte encshare seed, 18 random; then data) |
+| 2 | After validation the first packet starts with `13 ^ 0xEC` and 13 random key bytes XOR the secret key; everything after is `pkg/protocol/enctype2` (GameSpy C Engine SDK cipher) |
 
 ## Version 2
 
@@ -79,9 +79,9 @@ the source game has `catalog.FlagQueryChallenge`, cleared otherwise),
 `25 ^ 0xEA`, 25 random bytes (server challenge). The key is the client's
 8-byte challenge mixed with the secret key and server challenge
 (`enctypex.ListKey`); everything after the header is GOACrypt
-(`internal/protocol/enctypex`). Before the game is known (an info request
+(`pkg/protocol/enctypex`). Before the game is known (an info request
 first) upstream encrypted with a zeroed state, which leaves bytes unchanged;
-ReOpenedSpy does the same.
+renwspy does the same.
 
 ### List response
 
@@ -93,7 +93,7 @@ Each entry (upstream `sendServerData`):
 
 | Field | When |
 | --- | --- |
-| flags (1) | always: 1 unsolicited UDP (the prober got a reply, unless [preferring NAT negotiation](#reachability)), 2 private IP (`localip0` key), 4 connect negotiate (`natneg` = 1 and not 1), 8 ICMP IP (prober address), 16 non-standard port, 32 non-standard private port (`localport` differs), 64 keys, 128 full rules |
+| flags (1) | always: 1 unsolicited UDP (the prober got a reply, unless [preferring NAT negotiation](#reachability)), 2 private IP (`localip0` key, [rewritten](#private-addresses) outside LAN ranges), 4 connect negotiate (`natneg` = 1 and not 1), 8 ICMP IP (prober address), 16 non-standard port, 32 non-standard private port (`localport` differs), 64 keys, 128 full rules |
 | IPv4 (4) | always (a group's is its group ID, BE) |
 | port u16 BE | flag 16 (port differs from the game's query port) |
 | private IPv4 (4) | flag 2 |
@@ -112,13 +112,45 @@ Keys a list sees: the requested fields, the filter's variables, `localport`,
 wins when requested) and `backend_id` (the registry key). Info requests and
 pushes see every key.
 
+### Private addresses
+
+A server's `localip0` goes out as its private IP (flag 2) when it is a LAN
+address (10/8, 172.16/12, 192.168/16) or the server's public IP; any other
+address goes out as 0.0.0.0, still with the private port. To a requester
+behind the server's own public IP, such an address is left out (no flag 2).
+
+**Client** (SvR 2006, `0x5abb80`, `gspyLobbyPeerIsMustNatnegotiate`): a
+joiner skips NAT negotiation and dials the listed private address only when
+the entry has one and the host's public IP equals its own; otherwise it
+negotiates. Two consoles behind one router would dial 0.0.0.0, so the entry
+they see has no private address, they negotiate, and natneg relays them
+([one public address](natneg.md#one-public-address)). Without flag 2 the
+SDK keeps the private IP at 0 (`0x621008`) and a joiner names the staging
+room with the public port instead of the private one, which matches the
+host's name while the NAT keeps the port (PCSX2 behind a home router does).
+**Observed** on 2026-12-14: such a pair joined and launched, then dropped
+the match with no natneg traffic, before this rule.
+
+**Client** (WWE SmackDown! vs. Raw 2006 `OnlineMenu.bin`, loaded at
+`0x5a3a80`): the Peer SDK names a staging room after its host,
+`#GSP!<gamename>!M<code>M`, where `<code>` is
+`publicIP ^ byteswap(privateIP) ^ privatePort ^ 0xc3801dc7` printed `%08x`
+and mapped through `qJ1h4N9cP3lzD0Ka` (`0x619120`). The host takes its
+private IP from its own addresses, keeping only LAN ranges (`0x613230`,
+which calls the check at `0x2eb390` in `SLUS_212.86`), and uses 0 if none
+qualifies. A joiner takes the listed private IP and port (`0x60cae0`).
+**Observed** on 2026-12-14: under PCSX2's Sockets network mode the console's
+address is 192.0.2.100, so the host named its room with 0, the joiner with
+192.0.2.100, and the joiner entered an empty room of its own ("Join Failed
+: game room no longer available").
+
 ### Reachability
 
 Flag 1 tells the client it may query and join the server directly; without
 it, a server reporting `natneg` = 1 gets flag 4 and the client negotiates
 through [natneg](natneg.md). Upstream set flag 1 whenever the [QR
-prober](qr.md#prober) got a reply. **ReOpenedSpy deviates**: with
-`Options.PreferNatNeg` (`REOPENEDSPY_SB_PREFER_NATNEG`, default on when the
+prober](qr.md#prober) got a reply. **renwspy deviates**: with
+`Options.PreferNatNeg` (`RENWSPY_SB_PREFER_NATNEG`, default on when the
 natneg service runs in the same process, since a listing for negotiation
 needs a negotiator; set it for a natneg instance elsewhere) a server
 reporting `natneg` = 1 never gets flag 1, so every pair of a game that can
@@ -149,6 +181,19 @@ teams) for a listed server; nothing for an unknown one.
 Every 15 s (`Options.Keepalive`) the server sends `03 03` (length-prefixed);
 the client echoes it.
 
+## Groups
+
+A game's lobby groups come from the catalog (`groups.tsv`): `groupid`,
+`hostname` (the group's name), `maxwaiting` and the group's other keys.
+`numwaiting` is the number of users in the group's chat room `#GPG!<id>`
+([peerchat group rooms](peerchat.md#group-rooms)), present whenever
+peerchat runs in the same process. `numservers` counts the game's listed
+servers whose `groupid` is the group's and `numplayers` sums their
+`numplayers` keys, both live from the registry. Peer SDK lobbies read all
+four counts for each room (**client**: Sniper Elite's Peer SDK `0x67087b`
+reads `numwaiting`, `maxwaiting`, `numservers`, `numplayers`; its lobby
+shows them as waiting, games and playing, [sniperelpc](../games/sniperelpc/README.md#multiplayer)).
+
 ## Filter language
 
 `internal/service/sb/filter` ports `serverbrowsing/filter/CToken.cpp`:
@@ -171,8 +216,10 @@ string. Upstream quirks kept for compatibility:
 
 ## Logging
 
-`info`: `server list requested` (target, source, filter, mode or options) and
-`server list refused`. `debug`: other requests, validation, send-message
+`info`: `server list requested` (target, source, filter, mode or options, and
+`results`: the servers or groups sent, absent when the request asked for no
+list) and `server list refused` (with target and source once the request
+named them). `debug`: other requests, validation, send-message
 sizes (never contents).
 
 ## Upstream
@@ -192,10 +239,15 @@ GetGameInfo*, HandleServerEventMsg) and `filter/*`. Intentional differences:
 - **Push keys**: upstream's key table was commented out, so no `PUSH_KEYS`
   message was ever sent; `Options.PushKeys` sends the catalog's default keys,
   off by default.
-- **numwaiting** was never filled upstream; the optional `Deps.Waiting` hook
-  can provide it (for example from peerchat group channels).
+- **numplayers** for groups was never loaded upstream (`GetGroups.cpp`'s
+  basic keys stop at `numservers`); here it sums the group's servers.
+- **numwaiting** was never filled upstream; here peerchat's group rooms
+  provide it through `Deps.Waiting` ([groups](#groups)).
 - The ICMP address keeps upstream's encoding: the prober stored `ip:port`,
   `inet_addr` rejected it, so flag 8 carries 255.255.255.255.
+- **Private addresses** outside LAN ranges are listed as 0.0.0.0
+  ([private addresses](#private-addresses)); upstream listed `localip0` as
+  sent.
 - Hacker patches compiled out upstream (`HACKER_PATCH_*`) were not ported.
 - Version 1 game lookups are synchronous; packets after `\list\` in the same
   read are ignored, as upstream queued them behind a lookup that never ran.
@@ -212,3 +264,10 @@ GetGameInfo*, HandleServerEventMsg) and `filter/*`. Intentional differences:
   retail GameSpy Arcade-era client.
 - Group lists (send groups) for a lobby game such as THPS (PS2).
 - Whether any client relies on the ICMP flag carrying a real address.
+- **Candidate:** two SvR 2006 consoles behind one router negotiate, are
+  relayed and finish a match once the entry they list has no private
+  address ([private addresses](#private-addresses)).
+- **Candidate:** SvR 2006 joins work under PCSX2's Sockets mode with the
+  [rewritten private address](#private-addresses); no game uses a listed
+  0.0.0.0 private address to connect (same-network players under PCSX2
+  already shared one unusable 192.0.2.100).

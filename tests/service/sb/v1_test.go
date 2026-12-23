@@ -1,20 +1,23 @@
 package sb_test
 
 import (
+	"bytes"
 	"io"
+	"log/slog"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/enctype1"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/enctype2"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/gsmsalg"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/sb"
-	"github.com/dead-game-entrepreneurs/reopenedspy/tests/support/servicetest"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/sb"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/enctype1"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/enctype2"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/gsmsalg"
+	"github.com/dead-game-entrepreneurs/renwspy/tests/support/servicetest"
 )
 
 // dialV1 reads the \basic\\secure\ greeting and returns the challenge.
@@ -70,6 +73,49 @@ func TestV1TextListWithFilterInSeparateWrites(t *testing.T) {
 	assert.Equal(t, `\ip\192.0.2.50:6500\final\`, string(readAll(t, c)))
 }
 
+// logBuffer is a goroutine-safe sink for a JSON logger.
+type logBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *logBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func TestV1ListLogsResults(t *testing.T) {
+	logs := &logBuffer{}
+	f := startLogged(t, sb.Options{}, slog.New(slog.NewJSONHandler(logs, nil)))
+	f.add(t, 1, "192.0.2.50:6500", map[string]string{"hostname": "alpha", "numplayers": "2"}, false)
+	f.add(t, 2, "192.0.2.51:7000", map[string]string{"hostname": "beta", "numplayers": "0"}, false)
+	for _, tc := range []struct{ list, results string }{
+		{`\list\cmp\gamename\gmtest\where\numplayers>0\final\`, `"results":1`},
+		{`\list\\gamename\gmtest\final\`, `"results":2`},
+		{`\list\cmp\gamename\gmtest\where\numplayers>5\final\`, `"results":0`},
+	} {
+		c, chal := dialV1(t, f.v1)
+		_, err := c.Write([]byte(login("0", gsmsalg.Response(chal, secret, 0)) + tc.list))
+		require.NoError(t, err)
+		readAll(t, c)
+		var last string
+		for _, l := range strings.Split(logs.String(), "\n") {
+			if strings.Contains(l, `"msg":"server list requested"`) {
+				last = l
+			}
+		}
+		assert.Contains(t, last, tc.results, tc.list)
+	}
+	assert.Equal(t, 3, strings.Count(logs.String(), `"msg":"server list requested"`))
+}
+
 func TestV1Info2(t *testing.T) {
 	f := v1Fixture(t)
 	c, chal := dialV1(t, f.v1)
@@ -88,8 +134,23 @@ func TestV1Groups(t *testing.T) {
 	got := string(readAll(t, c))
 	assert.True(t, strings.HasPrefix(got,
 		`\fieldcount\8\groupid\hostname\numplayers\maxwaiting\numwaiting\numservers\password\other`+
-			`\1369\TestGroupRoom\\100\\0\\`+"\x01test\x014"+`\2\Newbies\\100\\0\\`+"\x01ranked\x012\x01test\x011"), got)
+			`\1369\TestGroupRoom\0\100\\0\\`+"\x01test\x014"+`\2\Newbies\0\100\\0\\`+"\x01ranked\x012\x01test\x011"), got)
 	assert.True(t, strings.HasSuffix(got, `\final\`))
+}
+
+// numwaiting comes from the Waiting hook (peerchat's group rooms in the
+// server); Peer SDK lobby screens show it (docs/services/sb.md#groups).
+func TestV1GroupsWaiting(t *testing.T) {
+	f := v1Fixture(t)
+	f.rt.Mu.Lock()
+	f.waiting[2] = 3
+	f.rt.Mu.Unlock()
+	c, chal := dialV1(t, f.v1)
+	_, err := c.Write([]byte(login("0", gsmsalg.Response(chal, secret, 0)) + `\list\groups\gamename\gmtest\final\`))
+	require.NoError(t, err)
+	got := string(readAll(t, c))
+	assert.Contains(t, got, `\1369\TestGroupRoom\0\100\\0\\`, "no count, no key")
+	assert.Contains(t, got, `\2\Newbies\0\100\3\0\\`)
 }
 
 func TestV1Enctype2(t *testing.T) {

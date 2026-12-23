@@ -12,9 +12,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	nn "github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/natneg"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/relay"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/relay"
+	nn "github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/natneg"
 )
 
 type harness struct {
@@ -284,4 +284,67 @@ func TestInitClientIndexOutOfRange(t *testing.T) {
 	h.init(1, 2, 2, nn.PortNN1, 0, pubA+":6500", 0, "192.0.2.1:7777")
 	assert.Equal(t, 1, h.initAcks, "acknowledged like upstream")
 	assert.Empty(t, h.s.sessions, "but not paired")
+}
+
+// ack sends an ERT_ACK for probe r from addr, as an SDK answers from its
+// negotiation socket whichever socket the probe reached.
+func (h *harness) ack(cookie uint32, r role, from string) {
+	h.s.handle(h.s.probes[r], netip.MustParseAddrPort(from), nn.Packet{Version: 3, Type: nn.ERTAck, Cookie: cookie})
+}
+
+// Production, Spy vs Spy: probes go to the game socket and the SDK acks from
+// its NN socket; the acks prove the game socket.
+func TestERTAckFromTheNegotiationSocket(t *testing.T) {
+	h := newHarness(t, 10*time.Second, false)
+	h.init(6, 3, 0, nn.PortGame, 1, "198.51.100.1:6000", 0, "192.0.2.20:0")
+	h.init(6, 3, 0, nn.PortNN1, 1, "198.51.100.1:5000", 0, "192.0.2.20:0")
+	c := &h.s.sessions[6].clients[0]
+	h.ack(6, roleIPPortProbe, "198.51.100.1:5000")
+	assert.Equal(t, filterOpen, h.s.filtering(c))
+}
+
+// The game-socket INIT arrives after ERT probed the NN1 port: old and late
+// acks prove nothing about it, acks to its own probes do.
+func TestDelayedERTAckKeepsItsEndpoint(t *testing.T) {
+	h := newHarness(t, 10*time.Second, false)
+	h.init(7, 3, 0, nn.PortNN1, 1, "198.51.100.1:5000", 0, "192.0.2.20:0")
+	h.init(7, 3, 0, nn.PortGame, 1, "198.51.100.1:6000", 0, "192.0.2.20:0")
+	c := &h.s.sessions[7].clients[0]
+	h.ack(7, roleIPPortProbe, "198.51.100.1:5000")
+	assert.NotEqual(t, filterOpen, h.s.filtering(c), "an ack to the NN1 probes")
+
+	h.tickUntil(5, func() bool { return c.probedAt.Port() == 6000 })
+	require.Equal(t, uint16(6000), c.probedAt.Port(), "the game socket is probed")
+	h.ack(7, roleIPPortProbe, "198.51.100.1:5000")
+	assert.NotEqual(t, filterOpen, h.s.filtering(c), "right after the retarget an ack may answer the NN1 probes")
+	h.now = h.now.Add(time.Second)
+	h.ack(7, roleIPPortProbe, "198.51.100.1:5000")
+	assert.Equal(t, filterOpen, h.s.filtering(c), "the game socket answered")
+}
+
+// A client without NAT whose NN1 port answered every probe: its game socket,
+// INIT later, is probed again and counts only once it answers.
+func TestGameSocketReprobedAfterLateInit(t *testing.T) {
+	h := newHarness(t, 10*time.Second, false)
+	h.answerERTs = true
+	h.init(8, 3, 0, nn.PortNN1, 1, "198.51.100.1:5000", 0, "198.51.100.1:5000")
+	c := &h.s.sessions[8].clients[0]
+	assert.Equal(t, filterOpen, h.s.filtering(c))
+
+	h.answerERTs = false // a firewall that drops strangers at the game socket
+	h.init(8, 3, 0, nn.PortGame, 1, "198.51.100.1:6000", 0, "198.51.100.1:6000")
+	h.tickUntil(10, func() bool { return c.ertDone })
+	n, _, _ := detectNAT(c)
+	assert.Equal(t, nn.NoNAT, n, "upstream's verdict, from the NN1 port")
+	assert.NotEqual(t, filterOpen, h.s.filtering(c), "the game socket never answered")
+
+	h2 := newHarness(t, 10*time.Second, false)
+	h2.answerERTs = true
+	h2.init(9, 3, 0, nn.PortNN1, 1, "198.51.100.1:5000", 0, "198.51.100.1:5000")
+	before := h2.erts[roleIPPortProbe]
+	h2.init(9, 3, 0, nn.PortGame, 1, "198.51.100.1:6000", 0, "198.51.100.1:6000")
+	c2 := &h2.s.sessions[9].clients[0]
+	h2.tickUntil(10, func() bool { return h2.s.filtering(c2) == filterOpen })
+	assert.Greater(t, h2.erts[roleIPPortProbe], before, "the new target is probed")
+	assert.Equal(t, filterOpen, h2.s.filtering(c2), "and its answer counts")
 }

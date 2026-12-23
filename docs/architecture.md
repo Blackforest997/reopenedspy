@@ -1,6 +1,6 @@
 # Architecture
 
-ReOpenedSpy revives GameSpy's online services (and EA's FESL and the Unreal
+renwspy revives GameSpy's online services (and EA's FESL and the Unreal
 Tournament master server, which OpenSpy also ran) for unmodified game
 clients. It is a Go port of [OpenSpy](https://github.com/openspy)
 ([what was ported](upstream.md)), laid out like the operator's other revival
@@ -12,7 +12,7 @@ code only where a game needs it.
 
 Those servers run one runtime per title, each on its own block of ports.
 GameSpy games share well-known ports (27900, 28910, 29900, ...) and name
-themselves inside the protocol with their *gamename*. So ReOpenedSpy runs one set
+themselves inside the protocol with their *gamename*. So renwspy runs one set
 of listeners for every game, groups services into runtimes by the state they
 share, and keeps the games themselves as data: the embedded
 [catalog](../internal/catalog) of 2,816 games and 1,766 lobby groups,
@@ -23,7 +23,7 @@ the stats and news of Black Hawk Down and Mortal Kombat: Armageddon (PS2).
 
 ## Process
 
-`cmd/reopenedspy` loads the configuration (`internal/app`, `REOPENEDSPY_*` variables),
+`cmd/renwspy` loads the configuration (`internal/app`, `RENWSPY_*` variables),
 the catalog and PostgreSQL (`internal/storage`, migrations applied at start)
 and runs `internal/server`, which:
 
@@ -34,7 +34,8 @@ and runs `internal/server`, which:
    (`internal/server/adapters.go` fits accounts and storage to each
    service's own interface);
 3. binds every listener, then serves them all, plus a loopback HTTP listener
-   for `GET /healthz` and `GET /api/v1/stats` ([stats API](stats-api.md)).
+   for `GET /healthz`, `GET /api/v1/stats` ([stats API](stats-api.md)) and,
+   with a token, the admin API under `/api/admin/v1` ([admin API](admin-api.md)).
 
 ## Runtimes
 
@@ -50,6 +51,7 @@ lock, `Runtime.Mu`.
 | `cdkey` | [CD key](services/cdkey.md) | none |
 | `chat` | [peerchat](services/peerchat.md) | users, channels, keys |
 | `fesl-bf2142` | [FESL](services/fesl.md) | sessions |
+| `nas` (HTTP) | [NAS](services/nas.md) | none (storage and the accounts service only) |
 | `utmaster` | [UT master](services/utmaster.md) | UT servers, mirrored into the registry |
 | (HTTP) | [web services](services/web.md) | none (storage only) |
 | (goroutine) | [snapshot stats](services/snapstats.md) | a queue of completed snapshot IDs (pushed by gstats without its lock) |
@@ -69,13 +71,39 @@ lock, `Runtime.Mu`.
 `internal/service` gives each TCP service a `Protocol` (`Open`, `Read`
 without the lock, `Handle` with it, `Close`), sessions with typed per-service
 state (`service.State`), the outbox, and `ServeUDP` for datagram services.
-`internal/protocol/<name>` holds wire formats and GameSpy's crypto
+`pkg/protocol/<name>` holds wire formats and GameSpy's crypto
 (`gsmsalg`, `enctype1`, `enctype2`, `enctypex`, `qr2`, `natneg`, `gp`,
-`gstats`, `gsxor`, `peerchat`, `fesl`, `sslv3`, `unreal`, `kv`).
+`gstats`, `gsxor`, `peerchat`, `fesl`, `sslv3`, `nas`, `unreal`, `kv`). It is the
+module's only public package tree: game clients and tools in other modules
+import it, so it never imports `internal/`.
 
 **A shared service never checks a gamename.** Game differences are catalog
 data (secret keys, backend flags, availability, default keys, groups),
 options, or hooks implemented under `internal/games/<slug>`.
+
+## Admin API
+
+`internal/admin` serves the [admin API](admin-api.md) on the health
+listener, only to loopback clients and only with `RENWSPY_ADMIN_TOKEN_FILE`
+set. It checks the bearer token and the `X-Revival-Actor` of writes, routes
+`/games/{slug}/{feature}` to the feature a game module registered in its
+`Registry`, maps errors to the contract's bodies and logs each change. It
+knows nothing about any game.
+
+Features belong to the games. `internal/admin/news` is the news feature for
+games whose news is a list of posts in the `news` table (`news.Posts`): it
+lists, adds, replaces and deletes items and applies a game's `news.Module`,
+its descriptor and any extra rules. Each game family supplies its module
+and reads the items its own way:
+
+| Module | Games | Read by |
+| --- | --- | --- |
+| `kombat.NewsModule` | `mkarmps2`, `mkarmpalps2`, `mkdeceptionps2`, `mkdeceppalps2` | the engine's stats site ([news](games/mkarmps2/README.md#news)) |
+| `blkhwkdnps2.NewsModule` | `blkhwkdnps2`, `blkhwkdntsps2` | ANNOUNCEMENTS, per language ([announcements](games/blkhwkdnps2/announcements.md#languages)) |
+
+`internal/server/wire.go` registers a game's features where it wires the
+game's routes, so `GET /capabilities` lists exactly the games whose news is
+served.
 
 ## Storage
 
@@ -90,7 +118,9 @@ PostgreSQL and memory implementations and one migration:
 | peerchat | `0004_peerchat.sql` | usermodes, chanprops, operators |
 | fesl | `0005_fesl.sql` | entitlements, object inventory |
 | sake | `0006_sake.sql` | web services: SAKE records, competition, stats sites |
-| news | `0008_news.sql` | operator messages games fetch (announcements, MOTDs), managed with `reopenedspy-news` |
+| news | `0008_news.sql`, `0010_news_admin.sql` | operator messages games fetch (announcements, MOTDs) with their language and last change, managed with `renwspy-news` or the admin API |
+| clubs | `0011_clubs.sql` | games' player clubs, their members and each profile's last club request ([Midnight Club 3](games/mclub3ps2/README.md#clubs)) |
+| nas | `0012_nas.sql` | Nintendo Wi-Fi Connection console accounts and their profile per game ([nas](services/nas.md#accounts)) |
 
 Profile and user IDs can be set on insert so an import of OpenSpy's
 database keeps the IDs games stored. Passwords are kept as their hex MD5,
@@ -103,6 +133,7 @@ Most GameSpy games need only a catalog row: add it to
 flags) and, if it lists lobbies, its groups to `groups.tsv`. A game that
 needs its own listener or behavior gets `internal/games/<slug>` with its
 options or hook implementations, wired in `internal/server/wire.go`, with
-notes in `docs/games/<slug>/`. Peer-to-peer games that connect through NAT
+notes in `docs/games/<slug>/`. A game whose news admins should edit
+registers its feature there too ([admin API](#admin-api)). Peer-to-peer games that connect through NAT
 negotiation connect directly, as with OpenSpy; the optional
 [relay](services/relay.md) stays off until a game is confirmed to work through it.

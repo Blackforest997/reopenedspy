@@ -11,13 +11,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	proto "github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/gstats"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/kv"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/gstats"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/stats"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/storage"
-	"github.com/dead-game-entrepreneurs/reopenedspy/tests/support/servicetest"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/gstats"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/stats"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/storage"
+	proto "github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/gstats"
+	"github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/kv"
+	"github.com/dead-game-entrepreneurs/renwspy/tests/support/servicetest"
 )
 
 // gmtest is catalog game 0.
@@ -270,9 +270,11 @@ func TestPersistData(t *testing.T) {
 	m = c.recv()
 	require.Equal(t, "1", m.Value("getpdr"))
 	require.NotEmpty(t, m.Value("mod"))
-	require.Equal(t, "\x01name\x01Ana\x01rank\x017", m.Value("data"))
+	// THUG splits this reply on backslashes (docs/services/gstats.md).
+	require.Equal(t, `\name\Ana\rank\7`, m.Value("data"))
 	c.send("\\getpd\\\\pid\\100\\ptype\\3\\dindex\\0\\keys\\\\lid\\14")
-	require.Equal(t, "\x01name\x01Ana\x01rank\x017", c.recv().Value("data"), "an empty key list reads every key")
+	// SvR 2006 reads its \dataNN\ list this way and parses backslashes.
+	require.Equal(t, `\name\Ana\rank\7`, c.recv().Value("data"), "an empty key list reads every key as \\key\\value")
 
 	// Keyed values written after the blob in the same slot: an empty key list
 	// with mod after the blob reads the blob as unchanged, not the keyed values.
@@ -444,4 +446,37 @@ func TestReportAndKeepAlive(t *testing.T) {
 	require.Equal(t, "ka", a.recv().Command())
 	cancel()
 	require.True(t, errors.Is(<-done, context.Canceled))
+}
+
+// zeroRating defaults one key of game gameID's type 2 index 0.
+type zeroRating struct{}
+
+func (zeroRating) PersistDefault(k storage.PersistKey, key string) ([]byte, bool) {
+	return []byte("0"), k.GameID == gameID && k.Type == storage.PersistPublicRO && k.Index == 0 && key == "Rating"
+}
+
+// THUG crashes on an empty keyed reply (docs/games/thps5pc/README.md#crash-after-login),
+// so a game's KeyDefaults answer for keys never stored.
+func TestKeyDefaults(t *testing.T) {
+	h := setup(t, gstats.Options{KeyDefaults: zeroRating{}})
+	c := h.dial(t)
+	c.login()
+
+	c.send("\\getpd\\\\pid\\100\\ptype\\2\\dindex\\0\\keys\\\x01Rating\\lid\\1")
+	m := c.recv()
+	require.Equal(t, "1", m.Value("getpdr"))
+	require.Equal(t, `\Rating\0`, m.Value("data"))
+	require.False(t, m.Has("mod"), "a default was never written")
+
+	c.send("\\getpd\\\\pid\\100\\ptype\\2\\dindex\\1\\keys\\\x01Rating\\lid\\2")
+	require.Empty(t, c.recv().Value("data"), "no default for another slot")
+	c.send("\\getpd\\\\pid\\100\\ptype\\2\\dindex\\0\\keys\\\x01Rating\\lid\\5\\mod\\1")
+	require.Empty(t, c.recv().Value("data"), "a read since a time gets no defaults")
+
+	// A stored value wins.
+	_, err := h.store.SetPersistValues(context.Background(), storage.PersistKey{ProfileID: 100, GameID: gameID,
+		Type: storage.PersistPublicRO}, []storage.PersistValue{{Key: "Rating", Value: []byte("1750")}})
+	require.NoError(t, err)
+	c.send("\\getpd\\\\pid\\100\\ptype\\2\\dindex\\0\\keys\\\x01Rating\\lid\\3")
+	require.Equal(t, `\Rating\1750`, c.recv().Value("data"))
 }

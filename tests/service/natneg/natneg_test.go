@@ -4,19 +4,20 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	nn "github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/natneg"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/natneg"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/relay"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/stats"
-	"github.com/dead-game-entrepreneurs/reopenedspy/tests/support/nattest"
-	"github.com/dead-game-entrepreneurs/reopenedspy/tests/support/servicetest"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/natneg"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/relay"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/stats"
+	nn "github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/natneg"
+	"github.com/dead-game-entrepreneurs/renwspy/tests/support/nattest"
+	"github.com/dead-game-entrepreneurs/renwspy/tests/support/servicetest"
 )
 
 const wait = 3 * time.Second
@@ -124,10 +125,11 @@ type client struct {
 	c      *nattest.Console
 	index  uint8
 	cookie uint32
+	local  netip.AddrPort // the private address INIT reports
 }
 
 func newClient(t *testing.T, nat *nattest.NAT, index uint8, cookie uint32) *client {
-	return &client{t: t, c: nat.Console(), index: index, cookie: cookie}
+	return &client{t: t, c: nat.Console(), index: index, cookie: cookie, local: netip.MustParseAddrPort("192.0.2.10:6500")}
 }
 
 func (c *client) send(to netip.AddrPort, p nn.Packet) {
@@ -137,7 +139,7 @@ func (c *client) send(to netip.AddrPort, p nn.Packet) {
 
 func (c *client) init(to netip.AddrPort, version, portType uint8) {
 	c.send(to, nn.Packet{Version: version, Type: nn.Init, Init: nn.InitBody{PortType: portType,
-		ClientIndex: c.index, Local: netip.MustParseAddrPort("192.0.2.10:6500"), Gamename: "gmtest"}})
+		ClientIndex: c.index, Local: c.local, Gamename: "gmtest"}})
 }
 
 // await returns the next natneg packet of type typ, acknowledging ERT tests
@@ -417,6 +419,101 @@ func TestAdaptiveDesyncStaysDirect(t *testing.T) {
 	}
 }
 
+// TestAdaptivePlayerJoinedStaysDirect: a host's QR player count rising right
+// after a direct introduction keeps rematches direct (Spy vs Spy).
+func TestAdaptivePlayerJoinedStaysDirect(t *testing.T) {
+	s := start(t, config{mode: relay.ModeAdaptive, skipERT: true,
+		edit: func(o *natneg.Options) { o.JoinWindow = 300 * time.Millisecond }})
+	natA := nattest.New(t, "127.0.0.2", nattest.EndpointIndependent, nattest.PortDependent)
+	natB := nattest.New(t, "127.0.0.3", nattest.EndpointIndependent, nattest.PortDependent)
+	host := netip.MustParseAddr("127.0.0.2")
+	a, b := newClient(t, natA, 0, 80), newClient(t, natB, 1, 80)
+	ca, _ := negotiate(t, s, a, b)
+	require.False(t, s.isRelay(ca.Connect.Remote))
+	time.Sleep(400 * time.Millisecond)
+	s.svc.PlayerJoined(host, "gmtest")
+	a, b = newClient(t, natA, 0, 81), newClient(t, natB, 1, 81)
+	ca, _ = negotiate(t, s, a, b)
+	require.True(t, s.isRelay(ca.Connect.Remote), "a join long after the introduction: still a retry")
+
+	s = start(t, config{mode: relay.ModeAdaptive, skipERT: true})
+	a, b = newClient(t, natA, 0, 82), newClient(t, natB, 1, 82)
+	ca, _ = negotiate(t, s, a, b)
+	require.False(t, s.isRelay(ca.Connect.Remote))
+	s.svc.PlayerJoined(netip.MustParseAddr("127.0.0.3"), "othergame")
+	a, b = newClient(t, natA, 0, 83), newClient(t, natB, 1, 83)
+	ca, _ = negotiate(t, s, a, b)
+	require.True(t, s.isRelay(ca.Connect.Remote), "another game's join proves nothing")
+
+	s = start(t, config{mode: relay.ModeAdaptive, skipERT: true})
+	a, b = newClient(t, natA, 0, 84), newClient(t, natB, 1, 84)
+	ca, _ = negotiate(t, s, a, b)
+	require.False(t, s.isRelay(ca.Connect.Remote))
+	s.svc.PlayerJoined(host, "gmtest")
+	for cookie := uint32(85); cookie < 88; cookie++ {
+		a, b = newClient(t, natA, 0, cookie), newClient(t, natB, 1, cookie)
+		ca, cb := negotiate(t, s, a, b)
+		require.False(t, s.isRelay(ca.Connect.Remote), "the host gained a player: the pair connected")
+		require.False(t, s.isRelay(cb.Connect.Remote))
+	}
+}
+
+// TestAdaptiveOpenClientNotRetried: a client open to strangers on a stable
+// mapping makes a rematch no retry; two port-restricted clients are relayed.
+func TestAdaptiveOpenClientNotRetried(t *testing.T) {
+	s := start(t, config{mode: relay.ModeAdaptive, probes: true, secondMain: true})
+	open := nattest.New(t, "127.0.0.2", nattest.EndpointIndependent, nattest.Open)
+	strict := nattest.New(t, "127.0.0.3", nattest.EndpointIndependent, nattest.PortDependent)
+	for cookie := uint32(90); cookie < 93; cookie++ {
+		a, b := newClient(t, open, 0, cookie), newClient(t, strict, 1, cookie)
+		ca, cb := negotiateTogether(t, s, a, b)
+		require.False(t, s.isRelay(ca.Connect.Remote), "cookie %d: one side open, direct", cookie)
+		require.True(t, pings(a, b, ca, cb))
+	}
+
+	strict2 := nattest.New(t, "127.0.0.5", nattest.EndpointIndependent, nattest.PortDependent)
+	a, b := newClient(t, strict2, 0, 93), newClient(t, strict, 1, 93)
+	ca, _ := negotiateTogether(t, s, a, b)
+	require.False(t, s.isRelay(ca.Connect.Remote))
+	a, b = newClient(t, strict2, 0, 94), newClient(t, strict, 1, 94)
+	ca, _ = negotiateTogether(t, s, a, b)
+	require.True(t, s.isRelay(ca.Connect.Remote), "neither side open: a retry is relayed")
+}
+
+// TestAdaptiveUnadvertisedGameSocketRetried: an open game socket sent with
+// use_game_port 0 is probed but CONNECT names NN1, so a rematch is relayed.
+func TestAdaptiveUnadvertisedGameSocketRetried(t *testing.T) {
+	s := start(t, config{mode: relay.ModeAdaptive, probes: true, secondMain: true})
+	open := nattest.New(t, "127.0.0.2", nattest.EndpointIndependent, nattest.Open)
+	strict := nattest.New(t, "127.0.0.3", nattest.EndpointIndependent, nattest.PortDependent)
+	var routes []bool
+	for cookie := uint32(100); cookie < 102; cookie++ {
+		a, b := newClient(t, open, 0, cookie), newClient(t, strict, 1, cookie)
+		game := &client{t: t, c: open.Console(), index: 0, cookie: cookie}
+		game.send(s.main, nn.Packet{Version: 2, Type: nn.Init, Init: nn.InitBody{PortType: nn.PortGame,
+			Local: netip.MustParseAddrPort("192.0.2.10:6500"), Gamename: "gmtest"}})
+		done := make(chan struct{})
+		go func() { // the game socket answers every probe
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				if pkt, err := game.c.Receive(10 * time.Millisecond); err == nil {
+					if p, err := nn.Parse(pkt.Data); err == nil && p.Type == nn.ERTTest {
+						game.send(pkt.From, nn.Packet{Version: 2, Type: nn.ERTAck})
+					}
+				}
+			}
+		}()
+		ca, _ := negotiateTogether(t, s, a, b)
+		close(done)
+		routes = append(routes, s.isRelay(ca.Connect.Remote))
+	}
+	require.Equal(t, []bool{false, true}, routes, "direct, then the retry is relayed")
+}
+
 // TestAdaptiveRelaysSymmetricMapping: with NN1 and NN2 on two server
 // addresses, a NAT mapping per destination shows two ports and is relayed.
 func TestAdaptiveRelaysSymmetricMapping(t *testing.T) {
@@ -456,6 +553,53 @@ func TestAdaptivePredictsFromFiltering(t *testing.T) {
 // TestAdaptiveSharedIPProbe: with natneg2 on the IP probe socket (production),
 // a port-restricted client answers that probe from a contacted endpoint, which
 // must not read as open filtering.
+// TestAdaptiveRelaysUnusablePrivates: a shared public IP with unusable private
+// addresses is relayed; distinct LAN ones go direct (docs/services/natneg.md#one-public-address).
+func TestAdaptiveRelaysUnusablePrivates(t *testing.T) {
+	s := start(t, config{mode: relay.ModeAdaptive, skipERT: true})
+	nat := nattest.New(t, "127.0.0.7", nattest.EndpointIndependent, nattest.Open)
+	a, b := newClient(t, nat, 0, 63), newClient(t, nat, 1, 63)
+	ca, cb := negotiate(t, s, a, b)
+	require.True(t, s.isRelay(ca.Connect.Remote), ca.Connect.Remote.String())
+	require.True(t, s.isRelay(cb.Connect.Remote), cb.Connect.Remote.String())
+	require.True(t, pings(a, b, ca, cb))
+
+	lan := nattest.New(t, "127.0.0.8", nattest.EndpointIndependent, nattest.Open) // not a retry of a, b
+	c, d := newClient(t, lan, 0, 64), newClient(t, lan, 1, 64)
+	c.local, d.local = lanAddr(1), lanAddr(2)
+	cc, cd := negotiate(t, s, c, d)
+	assert.Equal(t, lanAddr(2), cc.Connect.Remote, "the peer's LAN address")
+	assert.Equal(t, lanAddr(1), cd.Connect.Remote)
+}
+
+// TestUnusablePrivatesSkipERT: such a pair gets CONNECT as soon as its INITs
+// arrive; SvR 2006 ignored one sent after 8 s of unanswered probes.
+func TestUnusablePrivatesSkipERT(t *testing.T) {
+	s := start(t, config{mode: relay.ModeAdaptive, probes: true,
+		edit: func(o *natneg.Options) { o.RetryInterval = time.Hour }})
+	nat := nattest.New(t, "127.0.0.9", nattest.EndpointIndependent, nattest.PortDependent)
+	a, b := newClient(t, nat, 0, 65), newClient(t, nat, 1, 65)
+	ca, cb := negotiate(t, s, a, b)
+	require.True(t, s.isRelay(ca.Connect.Remote), ca.Connect.Remote.String())
+	require.True(t, pings(a, b, ca, cb))
+}
+
+// TestERTWindowBoundsTheWait: unanswered probes end after ERTWindow, so CONNECT
+// comes within SvR 2006's 8 s whatever the resend timing.
+func TestERTWindowBoundsTheWait(t *testing.T) {
+	s := start(t, config{mode: relay.ModeAdaptive, probes: true, edit: func(o *natneg.Options) {
+		o.RetryInterval, o.ERTWindow = time.Hour, 200*time.Millisecond
+	}})
+	a := newClient(t, nattest.New(t, "127.0.0.10", nattest.EndpointIndependent, nattest.PortDependent), 0, 66)
+	b := newClient(t, nattest.New(t, "127.0.0.11", nattest.EndpointIndependent, nattest.PortDependent), 1, 66)
+	negotiate(t, s, a, b)
+}
+
+// lanAddr is a synthetic LAN address (10.0.0.0/24, AGENTS.md).
+func lanAddr(host byte) netip.AddrPort {
+	return netip.MustParseAddrPort("10.0.0." + strconv.Itoa(int(host)) + ":6500")
+}
+
 func TestAdaptiveSharedIPProbe(t *testing.T) {
 	s := start(t, config{mode: relay.ModeAdaptive, probes: true, sharedIPProbe: true})
 	c := newClient(t, nattest.New(t, "127.0.0.5", nattest.Symmetric, nattest.PortDependent), 0, 62)

@@ -5,8 +5,8 @@ import (
 	"slices"
 	"time"
 
-	nn "github.com/dead-game-entrepreneurs/reopenedspy/internal/protocol/natneg"
-	"github.com/dead-game-entrepreneurs/reopenedspy/internal/service/relay"
+	"github.com/dead-game-entrepreneurs/renwspy/internal/service/relay"
+	nn "github.com/dead-game-entrepreneurs/renwspy/pkg/protocol/natneg"
 )
 
 // reportPingTimeout is the REPORT result taken as a failed direct attempt:
@@ -19,6 +19,7 @@ const (
 	signalReport    = "report-failure"
 	signalRetry     = "retry"
 	signalSymmetric = "symmetric-nat"
+	signalPrivate   = "unusable-private"
 )
 
 // pairKey is a pair's two public addresses, in order.
@@ -81,12 +82,12 @@ func (m adaptiveMemory) introduced(now time.Time, key pairKey, game string) {
 	}
 }
 
-// played marks every pair ip was recently introduced to directly for game as
-// connected, and returns them.
-func (m adaptiveMemory) played(now time.Time, ip netip.Addr, game string) []pairKey {
+// played marks every pair ip was introduced to directly for game as
+// connected (within the last window, when set), and returns them.
+func (m adaptiveMemory) played(now time.Time, ip netip.Addr, game string, window time.Duration) []pairKey {
 	var out []pairKey
 	for _, in := range m.intros[ip] {
-		if in.game == game {
+		if in.game == game && (window <= 0 || now.Sub(in.at) <= window) {
 			m.connected[in.key] = now
 			delete(m.failures, in.key)
 			out = append(out, in.key)
@@ -173,17 +174,16 @@ func (f filtering) String() string {
 	return [...]string{"unknown", "open", "address", "port"}[f]
 }
 
-// filtering classifies c once its ERT is over; a probe that is not
-// configured, or skipped, leaves the answer unknown rather than restricted.
+// filtering classifies c from probes sent to its current ERT target; an unset,
+// skipped or stale probe leaves the answer unknown rather than restricted.
 func (s *Service) filtering(c *client) filtering {
-	if t, _, _ := detectNAT(c); t == nn.NoNAT || c.find(serverIPPortProbe) != nil ||
-		(c.find(serverIPProbe) != nil && !probedMappingSentTo(c, roleIPProbe)) {
+	if c.proved(serverIPPortProbe) || (c.proved(serverIPProbe) && !probedMappingSentTo(c, roleIPProbe)) {
 		return filterOpen
 	}
-	if c.find(serverPortProbe) != nil {
+	if c.proved(serverPortProbe) {
 		return filterAddress
 	}
-	if c.ertDone && !s.opts.SkipERT && s.opts.PortProbe != nil {
+	if t := c.ertTarget(); c.ertDone && !s.opts.SkipERT && s.opts.PortProbe != nil && t != nil && c.probedAt == t.addr {
 		return filterPort
 	}
 	return filterUnknown
@@ -192,10 +192,7 @@ func (s *Service) filtering(c *client) filtering {
 // probedMappingSentTo reports that the mapping ERT probes go to (sendERT) also
 // sent an INIT to probe r's socket (natneg2 on the IP probe), so its reply proves nothing.
 func probedMappingSentTo(c *client, r role) bool {
-	target := c.find(serverGP)
-	if target == nil {
-		target = c.find(serverNN1)
-	}
+	target := c.ertTarget()
 	if target == nil {
 		return false
 	}
@@ -227,6 +224,31 @@ func (s *Service) directFails(c0, c1 *client) bool {
 	return f != filterOpen && f != filterAddress
 }
 
+// privateUnusable: clients behind one public address are sent each other's
+// private addresses, which must be distinct LAN addresses (docs/services/natneg.md#one-public-address).
+func privateUnusable(c0, c1 *client) bool {
+	if c0.publicIP != c1.publicIP {
+		return false
+	}
+	a, b := c0.private.Addr(), c1.private.Addr()
+	return !a.IsValid() || !b.IsValid() || a == b || !a.IsPrivate() || !b.IsPrivate()
+}
+
+// directWorks: one client admits strangers on a mapping it keeps for every
+// destination, so direct opens (docs/services/natneg.md#adaptive-signals).
+func (s *Service) directWorks(c0, c1 *client) bool {
+	if c0.publicIP == c1.publicIP {
+		return false
+	}
+	for _, c := range []*client{c0, c1} {
+		// The probes must have reached the endpoint CONNECT gives the peer.
+		if t := c.ertTarget(); t != nil && t.addr == resolveNAT(c) && s.filtering(c) == filterOpen && !symmetricMapping(c) {
+			return true
+		}
+	}
+	return false
+}
+
 // publicAddrs lists the addresses a client was seen from.
 func publicAddrs(c *client) []netip.Addr {
 	var out []netip.Addr
@@ -250,8 +272,14 @@ func (s *Service) chooseRoute(sess *session, now time.Time) bool {
 		sess.signal = signalForced
 	case relay.ModeAdaptive:
 		sess.signal = s.adaptive.signal(key)
+		if sess.signal == signalRetry && s.directWorks(c0, c1) {
+			sess.signal = ""
+		}
 		if _, proved := s.adaptive.connected[key]; sess.signal == "" && !proved && s.directFails(c0, c1) {
 			sess.signal = signalSymmetric
+		}
+		if sess.signal == "" && privateUnusable(c0, c1) {
+			sess.signal = signalPrivate
 		}
 		s.adaptive.attempt(now, key, sess.cookie)
 	}
