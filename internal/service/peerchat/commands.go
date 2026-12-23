@@ -119,8 +119,10 @@ func handleCrypt(_ context.Context, so *Service, u *user, f []string) {
 
 func handleNick(_ context.Context, so *Service, u *user, f []string) {
 	nick := strings.TrimPrefix(f[1], ":")
+	u.wantsLoginNick = false
 	if nick == "*" {
 		if u.uniquenick == "" {
+			u.wantsLoginNick = true
 			so.numeric(u, 709, "", "No uniquenick registered", true)
 			return
 		}
@@ -344,6 +346,12 @@ func (so *Service) operCheck(ctx context.Context, u *user) {
 
 func handleRegisterNick(ctx context.Context, so *Service, u *user, f []string) {
 	namespace, uniquenick := atoi(f[1]), f[2]
+	// Namespace 0 has no uniquenicks: storing one there would clear the
+	// profile's own.
+	if namespace <= 0 {
+		so.numeric(u, 711, "", `0 \`, true)
+		return
+	}
 	var err error = errNoAccounts
 	if so.deps.Accounts != nil && u.profileID != 0 {
 		var ok bool
@@ -361,7 +369,7 @@ func handleRegisterNick(ctx context.Context, so *Service, u *user, f []string) {
 	u.uniquenick, u.namespaceID = uniquenick, namespace
 	u.s.Log.Info("peerchat uniquenick registered", "uniquenick", uniquenick, "namespaceid", namespace)
 	// A client whose NICK * got 709 waits here for 001 (docs/services/peerchat.md#registration).
-	if u.nick == "" {
+	if u.wantsLoginNick && u.nick == "" {
 		so.takeNick(u, u.loginNick())
 	}
 }

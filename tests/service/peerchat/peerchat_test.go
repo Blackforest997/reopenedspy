@@ -319,6 +319,66 @@ func TestRegisterNick(t *testing.T) {
 	p.expect(":s PONG s :kept")
 }
 
+func TestRegisterNickNotWaiting(t *testing.T) {
+	s := start(t, pc.Options{})
+	login := func() *client {
+		c := s.dial(t)
+		c.send("LOGIN 1 * secret :Newbie@mailbox")
+		c.expect(":s 707 * 4 400")
+		c.send("USER newbie 127.0.0.1 s :realname")
+		return c
+	}
+
+	// Without a NICK * first, the client still picks its own nick.
+	c := login()
+	c.send("REGISTERNICK 1 Newbie")
+	c.send("PING :quiet")
+	c.expect(":s PONG s :quiet")
+	c.send("NICK Chosen")
+	c.expect(":s 001 Chosen :Welcome to the Matrix Chosen")
+
+	// A NICK after the 709, even a refused one, is a choice too.
+	d := login()
+	d.send("NICK *")
+	d.expect(":s 709 * :No uniquenick registered")
+	d.send("NICK #bad")
+	d.expect(":s 432 * #bad :Erroneous nickname")
+	d.send("REGISTERNICK 1 Rookie")
+	d.send("PING :quiet")
+	d.expect(":s PONG s :quiet")
+}
+
+func TestRegisterNickRefusals(t *testing.T) {
+	s := start(t, pc.Options{})
+	admin := s.dial(t)
+	admin.register("Admin-gs")
+	c := s.dial(t)
+	c.send("LOGIN 1 * secret :Newbie@mailbox")
+	c.expect(":s 707 * 4 400")
+	c.send("USER newbie 127.0.0.1 s :realname")
+	c.send("NICK *")
+	c.expect(":s 709 * :No uniquenick registered")
+
+	// No uniquenicks below namespace 1: nobody is disconnected and no
+	// uniquenick is set.
+	for _, ns := range []string{"0", "-1", "x"} {
+		c.send("REGISTERNICK " + ns + " Admin")
+		c.expect(`:s 711 * :0 \`)
+	}
+	c.send("REGISTERNICK 0 #lobby")
+	c.expect(`:s 711 * :0 \`)
+	admin.send("PING :alive")
+	admin.expect(":s PONG s :alive")
+	c.send("NICK *")
+	c.expect(":s 709 * :No uniquenick registered")
+
+	// The login nick must pass the nick rules; another try can still succeed.
+	c.send("REGISTERNICK 1 =Clan=")
+	c.expect(":s 432 * =Clan=-gs :Erroneous nickname")
+	c.send("REGISTERNICK 1 Clan")
+	c.expect(":s 001 Clan-gs :Welcome to the Matrix Clan-gs")
+}
+
 // A plain chatConnect (SvR 2005) sends USER without a username or realname
 // before NICK; it must still register (docs/services/peerchat.md#registration).
 func TestRegistrationEmptyUser(t *testing.T) {
