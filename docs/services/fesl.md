@@ -100,7 +100,8 @@ trusts:
 - the key is RSA (`LoadConfig` takes no other kind; certbot needs
   `--key-type rsa`);
 - `RENWSPY_FESL_SSL_CERT` is the full chain, leaf first;
-- both files are read at start, so restart the service after a renewal.
+- both files are read at start: after a renewal, put the new chain and key
+  at the configured paths, then restart the service.
 
 ## Wire format
 
