@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,7 +24,10 @@ import (
 
 // fakeAccounts knows profiles by uniquenick, or by nick for one without; the
 // password is "secret" or its MD5 hex.
-type fakeAccounts struct{ profiles map[string]pc.Profile }
+type fakeAccounts struct {
+	profiles   map[string]pc.Profile
+	registered atomic.Int32 // RegisterUniquenick calls
+}
 
 func (f *fakeAccounts) check(uniquenick, password string) (pc.Profile, error) {
 	sum := md5.Sum([]byte("secret"))
@@ -53,6 +57,7 @@ func (f *fakeAccounts) LoginPreAuth(_ context.Context, token, challenge string) 
 }
 
 func (f *fakeAccounts) RegisterUniquenick(_ context.Context, _, _ int, uniquenick string) error {
+	f.registered.Add(1)
 	if uniquenick == "Taken" {
 		return errors.New("uniquenick taken")
 	}
@@ -349,7 +354,8 @@ func TestRegisterNickNotWaiting(t *testing.T) {
 }
 
 func TestRegisterNickRefusals(t *testing.T) {
-	s := start(t, pc.Options{})
+	var accounts *fakeAccounts
+	s := startWith(t, pc.Options{}, func(d *pc.Deps) { accounts = d.Accounts.(*fakeAccounts) })
 	admin := s.dial(t)
 	admin.register("Admin-gs")
 	c := s.dial(t)
@@ -359,14 +365,15 @@ func TestRegisterNickRefusals(t *testing.T) {
 	c.send("NICK *")
 	c.expect(":s 709 * :No uniquenick registered")
 
-	// No uniquenicks below namespace 1: nobody is disconnected and no
-	// uniquenick is set.
+	// No uniquenicks below namespace 1: nobody is disconnected and nothing
+	// is stored.
 	for _, ns := range []string{"0", "-1", "x"} {
 		c.send("REGISTERNICK " + ns + " Admin")
 		c.expect(`:s 711 * :0 \`)
 	}
 	c.send("REGISTERNICK 0 #lobby")
 	c.expect(`:s 711 * :0 \`)
+	assert.Zero(t, accounts.registered.Load())
 	admin.send("PING :alive")
 	admin.expect(":s PONG s :alive")
 	c.send("NICK *")
