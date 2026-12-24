@@ -155,7 +155,7 @@ Client to server unless noted; "min" is the minimum argument count.
 | `LOGIN <ns> <uniquenick> <password>` | 3 | Uniquenick login (any partner). `LOGIN <ns> * <password> :<nick>@<email>` logs in by account email and profile nick. The password is the plain password or its MD5 hex (chat clients send the hash). `707 <userid> <profileid>` then the operator check; failure `708 :Invalid login information (0)` |
 | `LOGINPREAUTH <token> <challenge>` | 2 | GP pre-authentication; replies as `LOGIN` |
 | `OPER <uniquenick> <unused> <password>` | 3 | Namespace 1, partner 0. Success: `NOTICE :Authenticated` from SERVER, then the operator check; failure is silent |
-| `REGISTERNICK <ns> <uniquenick> [cdkey]` | 2 | Gives the logged-in profile a uniquenick. After a `NICK *` answered `709` it then takes the [login nick](#login-nicks), completing registration once `USER` has arrived ([Registration](#registration)). Failure, a namespace below 1, or a login nick that would fail the nick rules: `711 :0 \` |
+| `REGISTERNICK <ns> <uniquenick> [cdkey]` | 2 | Gives the logged-in profile a uniquenick. After a `NICK *` answered `709` it then takes the [login nick](#login-nicks), completing registration once `USER` has arrived ([Registration](#registration)). Failure, a namespace below 1, or, when it would take the login nick, one that fails the nick rules: `711 :0 \` |
 | `USRIP` / `USERHOST [<nick>]` | 0 | Without a nick: `:s 302  :<nick>=+<user>@<ip>` with an empty name field (the SDK asks before `NICK` to learn its address). With a nick: `302 :<nick>=+<user>@<addr>` or `401` |
 | `QUIT [:reason]` | 1 | Disconnect with the reason |
 | `PRIVMSG`/`NOTICE`/`UTM`/`ATM <targets> :<text>` | 2 | Comma-separated targets. Channels: `401` if missing, `404 :Cannot send to channel` when moderated (`+m`) without voice, `+n` and outside, or gagged; members except the sender receive it. Users: delivered as `:from PRIVMSG <them> :text`, address shown to global owners only. User-gagged (`+g`) senders' PRIVMSG/NOTICE are dropped; a PRIVMSG starting with `\x01` other than `ACTION` is dropped without the CTCP privilege. Registered |
@@ -427,6 +427,9 @@ Redis/AMQP plumbing; wire formats are otherwise kept):
   uniquenicks, and storing one there would clear the profile's own. Upstream
   passed any namespace on unchecked
   (`server/commands/handle_registernick.cpp`).
+- `REGISTERNICK` answers 711 and stores nothing when it would take a login
+  nick that fails the nick rules; upstream took no nick there and had no such
+  check (`server/commands/handle_registernick.cpp`).
 - `LISTLIMIT <n> <mask>` uses the mask (upstream ignored it unless a fourth
   field followed) and caps live channels at exactly n.
 - Global operators are one row per profile (upstream ORed several rows).
