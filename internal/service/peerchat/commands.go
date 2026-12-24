@@ -168,11 +168,13 @@ func (so *Service) takeNick(u *user, nick string) {
 var partnerSuffixes = map[int]string{7: "-thq"}
 
 // loginNick is the nick NICK * takes: GameSpy's namespaces get "-gs".
-func (u *user) loginNick() string {
-	if u.namespaceID <= 1 {
-		return u.uniquenick + "-gs"
+func (u *user) loginNick() string { return loginNick(u.uniquenick, u.namespaceID) }
+
+func loginNick(uniquenick string, namespaceID int) string {
+	if namespaceID <= 1 {
+		return uniquenick + "-gs"
 	}
-	return u.uniquenick + partnerSuffixes[u.namespaceID]
+	return uniquenick + partnerSuffixes[namespaceID]
 }
 
 // handleUser also accepts the empty username and realname of a plain
@@ -349,6 +351,11 @@ func handleRegisterNick(ctx context.Context, so *Service, u *user, f []string) {
 	// Namespace 0 has no uniquenicks: storing one there would clear the
 	// profile's own.
 	if namespace <= 0 {
+		so.numeric(u, 711, "", `0 \`, true)
+		return
+	}
+	// A login nick the nick rules refuse could not complete registration.
+	if u.wantsLoginNick && u.nick == "" && !peerchat.ValidNick(loginNick(uniquenick, namespace)) {
 		so.numeric(u, 711, "", `0 \`, true)
 		return
 	}

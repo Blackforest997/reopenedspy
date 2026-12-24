@@ -351,6 +351,10 @@ func TestRegisterNickNotWaiting(t *testing.T) {
 	d.send("REGISTERNICK 1 Rookie")
 	d.send("PING :quiet")
 	d.expect(":s PONG s :quiet")
+	// So its uniquenick need not make a valid login nick.
+	d.send("REGISTERNICK 1 =Clan=")
+	d.send("PING :quiet")
+	d.expect(":s PONG s :quiet")
 }
 
 func TestRegisterNickRefusals(t *testing.T) {
@@ -379,11 +383,27 @@ func TestRegisterNickRefusals(t *testing.T) {
 	c.send("NICK *")
 	c.expect(":s 709 * :No uniquenick registered")
 
-	// The login nick must pass the nick rules; another try can still succeed.
+	// A login nick that fails the nick rules is not stored either; another
+	// try can still succeed.
 	c.send("REGISTERNICK 1 =Clan=")
-	c.expect(":s 432 * =Clan=-gs :Erroneous nickname")
+	c.expect(`:s 711 * :0 \`)
+	assert.Zero(t, accounts.registered.Load())
+	c.send("NICK *")
+	c.expect(":s 709 * :No uniquenick registered")
 	c.send("REGISTERNICK 1 Clan")
 	c.expect(":s 001 Clan-gs :Welcome to the Matrix Clan-gs")
+
+	// A client with its own nick may store such a uniquenick.
+	r := s.dial(t)
+	r.register("Plain")
+	r.send("LOGIN 1 * secret :Newbie@mailbox")
+	r.expect(":s 707 Plain 4 400")
+	r.send("NICK *")
+	r.expect(":s 709 Plain :No uniquenick registered")
+	r.send("REGISTERNICK 1 =Clan=")
+	r.send("PING :quiet")
+	r.expect(":s PONG s :quiet")
+	assert.EqualValues(t, 2, accounts.registered.Load())
 }
 
 // A plain chatConnect (SvR 2005) sends USER without a username or realname

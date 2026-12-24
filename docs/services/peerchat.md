@@ -86,10 +86,12 @@ build 5228, stayed on "Connecting" against OpenSpy, 2026-10-23, and failed
 with "Registration Timeout" after 60 s against renwspy, 2026-12-12). When
 the last `NICK` was a `NICK *` answered `709` and the connection has no nick,
 a successful `REGISTERNICK` therefore takes the [login nick](#login-nicks) as
-`NICK *` does (`432` if it fails the nick rules), and registration completes
-once `USER` has arrived. Otherwise a success only sets the uniquenick. With
-this, Arcade's first chat login completes: `001` follows the `REGISTERNICK`
-and Arcade joins its channels about 30 ms later
+`NICK *` does, and registration completes once `USER` has arrived; if that
+nick would fail the nick rules, the answer is `711` and nothing is stored
+(a renwspy rule, still a [candidate](#retail-tests)). Otherwise a success
+only sets the uniquenick. With this, Arcade's first chat login completes:
+`001` follows the `REGISTERNICK` and Arcade joins its channels about 30 ms
+later
 (**observed**: GameSpy Arcade 2.0.5, build 5228, 2026-12-13).
 
 `USER` may omit its username and realname. GameSpy's plain `chatConnect`
@@ -153,7 +155,7 @@ Client to server unless noted; "min" is the minimum argument count.
 | `LOGIN <ns> <uniquenick> <password>` | 3 | Uniquenick login (any partner). `LOGIN <ns> * <password> :<nick>@<email>` logs in by account email and profile nick. The password is the plain password or its MD5 hex (chat clients send the hash). `707 <userid> <profileid>` then the operator check; failure `708 :Invalid login information (0)` |
 | `LOGINPREAUTH <token> <challenge>` | 2 | GP pre-authentication; replies as `LOGIN` |
 | `OPER <uniquenick> <unused> <password>` | 3 | Namespace 1, partner 0. Success: `NOTICE :Authenticated` from SERVER, then the operator check; failure is silent |
-| `REGISTERNICK <ns> <uniquenick> [cdkey]` | 2 | Gives the logged-in profile a uniquenick. After a `NICK *` answered `709` it then takes the [login nick](#login-nicks), completing registration once `USER` has arrived ([Registration](#registration)). Failure, or a namespace below 1: `711 :0 \` |
+| `REGISTERNICK <ns> <uniquenick> [cdkey]` | 2 | Gives the logged-in profile a uniquenick. After a `NICK *` answered `709` it then takes the [login nick](#login-nicks), completing registration once `USER` has arrived ([Registration](#registration)). Failure, a namespace below 1, or a login nick that would fail the nick rules: `711 :0 \` |
 | `USRIP` / `USERHOST [<nick>]` | 0 | Without a nick: `:s 302  :<nick>=+<user>@<ip>` with an empty name field (the SDK asks before `NICK` to learn its address). With a nick: `302 :<nick>=+<user>@<addr>` or `401` |
 | `QUIT [:reason]` | 1 | Disconnect with the reason |
 | `PRIVMSG`/`NOTICE`/`UTM`/`ATM <targets> :<text>` | 2 | Comma-separated targets. Channels: `401` if missing, `404 :Cannot send to channel` when moderated (`+m`) without voice, `+n` and outside, or gagged; members except the sender receive it. Users: delivered as `:from PRIVMSG <them> :text`, address shown to global owners only. User-gagged (`+g`) senders' PRIVMSG/NOTICE are dropped; a PRIVMSG starting with `\x01` other than `ACTION` is dropped without the CTCP privilege. Registered |
@@ -298,7 +300,7 @@ After `LOGIN`, `NICK *` takes `<uniquenick>-gs` for a profile in namespace
 0 or 1 (GameSpy's own), `<uniquenick>-thq` in THQ's namespace 7, and the
 bare `<uniquenick>` in other partner namespaces. `REGISTERNICK` moves the
 session to its new namespace, and a resolved nick that fails the nick
-rules gets `432`. **Upstream:** always `-gs`
+rules gets `432`. **Upstream:** always `-gs`, without checking the result
 (`server/commands/handle_nick.cpp`).
 
 **Client** (WWE SmackDown! vs. Raw 2006 `OnlineMenu.bin`, decompressed from
@@ -422,7 +424,9 @@ Redis/AMQP plumbing; wire formats are otherwise kept):
   registration once `USER` has arrived (upstream sent nothing, so GameSpy
   Arcade's first chat login never finished).
 - `REGISTERNICK` in a namespace below 1 answers 711: namespace 0 has no
-  uniquenicks, and storing one there would clear the profile's own.
+  uniquenicks, and storing one there would clear the profile's own. Upstream
+  passed any namespace on unchecked
+  (`server/commands/handle_registernick.cpp`).
 - `LISTLIMIT <n> <mask>` uses the mask (upstream ignored it unless a fourth
   field followed) and caps live channels at exactly n.
 - Global operators are one row per profile (upstream ORed several rows).
@@ -474,6 +478,10 @@ Candidates read from client code (WWE SmackDown! vs. Raw, `SLUS_210.60`):
 
 Candidates from retail runs and reports:
 
+- **Candidate:** GameSpy Arcade recovers from the `711` renwspy adds to
+  `REGISTERNICK`, for a namespace below 1 or a login nick that fails the nick
+  rules ([registration](#registration)), for example by asking for another
+  name.
 - **Observed** on 2026-12-14 under PCSX2: SvR 2006 (`smackdn2ps2`,
   namespace 7) joiners stay in a staging room once they compute the host's
   room name ([server browsing private addresses](sb.md#private-addresses)),
