@@ -77,9 +77,10 @@ sends:
 ```
 
 A logged-in profile without a uniquenick gets `709` for `NICK *`. GameSpy
-Arcade then sends `REGISTERNICK <ns> <uniquenick>` and waits for `001` (or
-`708`/`710`/`711`); the Peer SDK only marks the connection up in its `001`
-handler (read from client code: GameSpy Arcade's `Aphex.exe`). Upstream sent
+Arcade then sends `REGISTERNICK <ns> <uniquenick>` and waits for `001`; the
+Peer SDK only marks the connection up in its `001` handler, and has failure
+handlers for `708`, `710` and `711` (read from client code: GameSpy Arcade's
+`Aphex.exe`, `0x5f2b60`, `0x5f31b0`, `0x5f3210` and `0x5f3240`). Upstream sent
 nothing on success (upstream `server/commands/handle_registernick.cpp`), so
 the first chat login never finished (**observed**: GameSpy Arcade 2.0.5,
 build 5228, stayed on "Connecting" against OpenSpy, 2026-10-23, and failed
@@ -424,9 +425,9 @@ Redis/AMQP plumbing; wire formats are otherwise kept):
   registration once `USER` has arrived (upstream sent nothing, so GameSpy
   Arcade's first chat login never finished).
 - `REGISTERNICK` in a namespace below 1 answers 711: namespace 0 has no
-  uniquenicks, and storing one there would clear the profile's own. Upstream
-  passed any namespace on unchecked
-  (`server/commands/handle_registernick.cpp`).
+  uniquenicks, and storing one there would clear the profile's own (read from
+  renwspy code, `internal/service/accounts/rules.go`). Upstream passed any
+  namespace on unchecked (`server/commands/handle_registernick.cpp`).
 - `REGISTERNICK` answers 711 and stores nothing when it would take a login
   nick that fails the nick rules; upstream took no nick there and had no such
   check (`server/commands/handle_registernick.cpp`).
